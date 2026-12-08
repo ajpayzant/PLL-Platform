@@ -7,7 +7,18 @@ home/away, playoffs, season, week, career points, team changes, form, game scrip
 calibration, line calibration, persistent player misses; log `results/segments2.log`, tables `results/seg2_*.csv`).
 Bias = projected − actual (negative = under-projected).
 
-## Real weaknesses (large, consistent, worth fixing)
+## Correction after a follow-up check (2026-12-08)
+- **#1 debut bias is a bug, not calibration.** `_player_means` treats any player with no history as a
+  midfielder, so debut D/LSM/SSDM/FO/G were projected ~1.1 pts (actual 0.0–0.2), while debut attackers were
+  under (1.17 vs 1.73). Fix = use the player's real roster position; no new prior needed.
+- **#2/#3 star bias is mostly selection.** "Stars" was defined with hindsight (final career ppg), which picks
+  players who outperformed. Split by PRE-GAME points per game, A/M with 5+ games are calibrated:
+  3.5+ ppg 3.42 actual vs 3.42 proj, 2.75–3.5 2.89 vs 2.81, 2–2.75 2.14 vs 2.15. Early-career players who
+  looked like stars before the game: −4.7%. Changing the shrinkage would over-correct.
+- Decomposition (2023–26, A/M points): roster-to-team scaling multiplies everyone by ~0.95, stars 0.94 —
+  roughly uniform, not a star penalty.
+
+## Real weaknesses (large, consistent, worth fixing) — original list, see correction above
 | # | Segment | Bias | Cause |
 |---|---|---|---|
 | 1 | **Debut players (0 career games / 0 career pts), A/M** | points +55%, goals +47%, shots +45% | position prior (mean of all A/M) is far above what a first-game player produces; most debuts are depth call-ups |
