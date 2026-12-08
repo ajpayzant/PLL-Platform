@@ -1,0 +1,53 @@
+tuning on [2021, 2022, 2023]
+  elo {'K': 0.08, 'carry': 0.7, 'hfa': 0.4} {'n': 134, 'brier': np.float64(0.2394), 'logloss': np.float64(0.6718), 'acc': np.float64(0.597), 'total_mae': np.float64(3.8051), 'total_corr': np.float64(0.1374), 'margin_mae': np.float64(3.4749), 'margin_corr': np.float64(0.1685), 'team_mae': np.float64(2.6223)}
+  glm {'half_life_days': 730, 'alpha': 50.0}
+  stats {'hl': 4, 'carry_w': 0.6, 'alpha': 200.0}
+  roster {'hl': 4, 'carry_w': 0.25, 'alpha': 200.0}
+  both {'hl': 4, 'carry_w': 0.6, 'alpha': 1000.0}
+
+testing on [2024, 2025, 2026]
+          method   n  brier  logloss    acc  total_mae  total_corr  margin_mae  margin_corr  team_mae
+           const 143 0.2499   0.6930 0.5385     4.0439     -0.0427      3.7650      -0.1190    2.7419
+             elo 143 0.2677   0.7311 0.4755     4.1107      0.1819      3.9864       0.0455    2.7963
+             glm 143 0.2647   0.7241 0.4685     3.9803      0.2317      3.9412       0.0587    2.7788
+           stats 143 0.2568   0.7081 0.5105     4.1038      0.1135      3.8198       0.0901    2.7786
+          roster 143 0.2563   0.7061 0.4965     3.9835      0.1578      3.8176       0.0339    2.7647
+            both 143 0.2530   0.6996 0.5105     4.0301      0.1387      3.7851       0.0896    2.7473
+   blend_elo_glm 143 0.2649   0.7244 0.4755     4.0292      0.2150      3.9456       0.0543    2.7768
+blend_elo_roster 143 0.2576   0.7092 0.4615     4.0122      0.1860      3.8348       0.0520    2.7439
+       blend_all 143 0.2563   0.7063 0.5035     4.0068      0.2022      3.8262       0.0823    2.7406
+
+by season (brier / acc / total_mae):
+season              2024    2025    2026
+method                                  
+blend_all         0.2668  0.2556  0.2481
+blend_elo_glm     0.2678  0.2711  0.2570
+blend_elo_roster  0.2667  0.2551  0.2521
+both              0.2676  0.2514  0.2421
+const             0.2503  0.2512  0.2484
+elo               0.2761  0.2694  0.2590
+glm               0.2618  0.2758  0.2578
+roster            0.2646  0.2510  0.2537
+stats             0.2835  0.2528  0.2376
+season             2024   2025   2026
+method                               
+blend_all         0.467  0.556  0.491
+blend_elo_glm     0.511  0.489  0.434
+blend_elo_roster  0.467  0.489  0.434
+both              0.400  0.489  0.623
+const             0.533  0.511  0.566
+elo               0.444  0.489  0.491
+glm               0.511  0.400  0.491
+roster            0.467  0.511  0.509
+stats             0.356  0.533  0.623
+season             2024   2025   2026
+method                               
+blend_all         4.192  3.973  3.878
+blend_elo_glm     4.115  4.097  3.899
+blend_elo_roster  4.137  4.058  3.867
+both              4.312  3.931  3.875
+const             4.284  3.962  3.910
+elo               4.128  4.290  3.943
+glm               4.137  3.939  3.882
+roster            4.237  3.913  3.828
+stats             4.438  3.957  3.944

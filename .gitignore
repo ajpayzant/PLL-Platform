@@ -8,3 +8,4 @@ dist/
 model/backtests/*.parquet
 model/backtests/*.log
 *.duckdb
+research/results/*.parquet

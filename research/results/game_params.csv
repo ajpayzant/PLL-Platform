@@ -1,0 +1,6 @@
+,0
+elo,"{'K': 0.08, 'carry': 0.7, 'hfa': 0.4}"
+glm,"{'half_life_days': 730, 'alpha': 50.0}"
+stats,"{'hl': 4, 'carry_w': 0.6, 'alpha': 200.0}"
+roster,"{'hl': 4, 'carry_w': 0.25, 'alpha': 200.0}"
+both,"{'hl': 4, 'carry_w': 0.6, 'alpha': 1000.0}"
