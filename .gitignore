@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.streamlit/secrets.toml
+data/
+dist/
+model/backtests/*.parquet
+model/backtests/*.log
+*.duckdb
