@@ -41,7 +41,11 @@ def run(seasons, n_sims, tag):
     weekends = sorted(g[g.season.isin(seasons)].weekend.unique())
     for wi, w in enumerate(weekends):
         wg = g[g.weekend == w]
-        model = M.PLLModel(data=data, n_sims=n_sims).fit(as_of=str(wg.date.min().date()))
+        try:
+            model = M.PLLModel(data=data, n_sims=n_sims).fit(as_of=str(wg.date.min().date()))
+        except ValueError as e:   # not enough history yet (start of 2020)
+            print(f"  weekend {wi + 1}: skipped ({e})", flush=True)
+            continue
         for r in wg.itertuples():
             gp_ = P[P.game_id == r.game_id]
             hp = gp_[gp_.team_id == r.home_team_id]
