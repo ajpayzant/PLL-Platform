@@ -25,8 +25,12 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 from pll import live as L  # noqa: E402
 
 PROJ_PAGES = ["slate", "game", "props", "lineups", "history", "model"]
-AN_PAGES = ["home", "league", "schedule", "leaderboards", "teams", "styles", "compare_teams", "matchup",
-            "players", "rankings", "specialists", "compare_players", "guide", "qa"]
+AN_PAGES = ["home", "league", "schedule", "game", "leaderboards", "teams", "styles", "possessions", "compare_teams",
+            "matchup", "ratings", "players", "assists", "specialists", "compare_players", "guide", "rankings", "qa"]
+# lazy tabs on the new analytics pages: (page, tabs key, tab labels after the first)
+AN_TABS = [("ratings", "par_tabs", ["Player card", "Career", "How it works"]),
+           ("game", "gc_tabs", ["Team box", "Players", "Shots"]),
+           ("possessions", "ps_tabs", ["How possessions end", "Shooting by situation", "Shooters"])]
 fails: list[str] = []
 
 
@@ -111,8 +115,14 @@ def projections() -> None:
 
 def analytics() -> None:
     print("analytics_app.py")
+    only = os.environ.get("AN_ONLY", "").split(",") if os.environ.get("AN_ONLY") else None
     for p in AN_PAGES:
-        check(p, run("analytics_app.py", p), need_tables=p != "home")
+        if only is None or p in only:
+            check(p, run("analytics_app.py", p), need_tables=p != "home")
+    for p, key, tabs in AN_TABS:
+        if only is None or p in only:
+            for t in tabs:
+                check(f"{p} / {t}", run("analytics_app.py", p, **{key: t}))
 
 
 if __name__ == "__main__":
