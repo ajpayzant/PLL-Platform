@@ -24,7 +24,7 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from pll import live as L  # noqa: E402
 
-PROJ_PAGES = ["slate", "game", "props", "lineups", "history", "model"]
+PROJ_PAGES = ["slate", "game", "props", "lineups", "trends", "season", "history", "model"]
 AN_PAGES = ["home", "league", "schedule", "game", "leaderboards", "teams", "styles", "possessions", "compare_teams",
             "matchup", "ratings", "players", "assists", "specialists", "compare_players", "guide", "rankings", "qa"]
 # lazy tabs on the new analytics pages: (page, tabs key, tab labels after the first)
@@ -64,7 +64,9 @@ def projections() -> None:
         check(p, run("projections_app.py", p, day=d), need_tables=p not in ("history", "lineups"))
     # tabs only run when opened (lazy tabs): open each one
     for page, key, labels in (("game", "game_tab", ["Goalies & faceoffs", "Chart", "Projected vs actual", "BOSS export"]),
-                              ("slate", "slate_tab", ["Goalies & faceoffs"])):
+                              ("slate", "slate_tab", ["Goalies & faceoffs"]),
+                              ("trends", "trends_tab", ["Streaks", "Hit rates", "Matchups", "Milestones", "Teams"]),
+                              ("season", "season_tab", ["Seeds & bracket", "Player totals", "Leaders", "Team strength"])):
         for lab in labels:
             check(f"{page} › {lab}", run("projections_app.py", page, day=d, **{key: lab}), need_tables=False)
     # lineup override round trip on a custom matchup; overrides go to a throwaway file
