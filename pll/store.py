@@ -12,6 +12,7 @@ Keys are "<game_id>|<team_id>"; entries for games more than KEEP_DAYS past are d
 from __future__ import annotations
 
 import json
+import datetime as dt
 import os
 import time
 from pathlib import Path
@@ -21,7 +22,7 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 FILE = ROOT / "data" / "overrides" / "pll_lineups.json"
 GIST_FILE = "pll_lineups.json"
-KEEP_DAYS = 10
+KEEP_DAYS = int(os.environ.get("PLL_KEEP_DAYS", "10"))   # saved lineups older than this are dropped
 CACHE_SECS = 10        # a page renders several times per click; don't hit the API each time
 _cache: dict = {"at": 0.0, "data": None}
 
@@ -67,7 +68,7 @@ def load() -> dict:
 
 
 def save(data: dict) -> None:
-    cutoff = time.strftime("%Y-%m-%d", time.gmtime(time.time() - KEEP_DAYS * 86400))
+    cutoff = str(dt.date.today() - dt.timedelta(days=min(KEEP_DAYS, 3650)))
     data = {k: v for k, v in data.items() if (v or {}).get("date", "9999") >= cutoff}
     if backend() == "file":
         FILE.parent.mkdir(parents=True, exist_ok=True)

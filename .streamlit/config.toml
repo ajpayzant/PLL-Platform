@@ -1,0 +1,29 @@
+[theme]
+primaryColor = "#2a78d6"
+font = "sans serif"
+baseRadius = "medium"
+showSidebarBorder = true
+
+# Light and dark both defined, so the app follows the system setting and the
+# Settings menu (top-right ⋮) offers Light / Dark / Use system setting.
+[theme.light]
+primaryColor = "#2a78d6"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f5f5f2"
+textColor = "#1d1d1b"
+borderColor = "#e4e3dd"
+dataframeHeaderBackgroundColor = "#f5f5f2"
+
+[theme.light.sidebar]
+backgroundColor = "#f5f5f2"
+
+[theme.dark]
+primaryColor = "#4d94ea"
+backgroundColor = "#14161a"
+secondaryBackgroundColor = "#1d2026"
+textColor = "#e8e8e4"
+borderColor = "#2e323a"
+dataframeHeaderBackgroundColor = "#1d2026"
+
+[theme.dark.sidebar]
+backgroundColor = "#1a1c21"
