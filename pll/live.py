@@ -114,6 +114,33 @@ def adj_is_default(v) -> bool:
     return abs(float(v) - 1.0) < 1e-9
 
 
+def roster_applies(model: M.PLLModel) -> bool:
+    """The official current roster describes teams from the last completed game on. For a date inside a past
+    season (backtests, graded games) the lineup that actually played is the truth instead."""
+    s = schedule()
+    done = s[s.final]
+    return done.empty or pd.Timestamp(model.as_of) > pd.Timestamp(done.date.max())
+
+
+def _roster_fill(model: M.PLLModel, team_id: str, keep: List[str], need: Dict[str, int]) -> List[str]:
+    """Best healthy current-roster players of `team_id` not in `keep`, `need[pos]` per position."""
+    cr = current_roster()
+    cr = cr[(cr.team_id == team_id) & ~cr.player_id.isin(keep) & ~cr.injury.isin(OUT_STATUSES)]
+    st = model._pstate
+    out = []
+    for pos, k in need.items():
+        c = cr[cr.pos == pos].player_id.tolist()
+        key = {"G": "saves", "FO": "faceoffs_won"}.get(pos, "points" if pos in ("A", "M") else "ground_balls")
+
+        def score(p):
+            if p not in st.index:
+                return (0, 0.0)
+            v = st.loc[p].get(f"{key}_e")
+            return (1, float(v) if pd.notna(v) else 0.0)
+        out += sorted(c, key=score, reverse=True)[:k]
+    return out
+
+
 def default_lineup(model: M.PLLModel, game_id: Optional[str], team_id: str) -> Lineup:
     gd = _gameday(game_id, team_id) if game_id else []
     if gd:
@@ -121,7 +148,23 @@ def default_lineup(model: M.PLLModel, game_id: Optional[str], team_id: str) -> L
     last = model._last_lineup(team_id)
     inj = injured()
     removed = {p: f"injury: {inj[p]}" for p in last if p in inj}
-    return Lineup(team_id, [p for p in last if p not in inj], source="last game", removed=removed)
+    keep = [p for p in last if p not in inj]
+    if roster_applies(model):
+        cr = current_roster()
+        cur = dict(zip(cr.player_id, cr.team_id))
+        gone = [p for p in keep if cur.get(p) != team_id]
+        for p in gone:
+            removed[p] = f"now {team_name(cur[p])}" if p in cur else "not on a current roster"
+        keep = [p for p in keep if p not in gone]
+        # refill every hole (gone or injured) at the same position from the current roster
+        need: Dict[str, int] = {}
+        pos_of = model._pstate.pos.to_dict()
+        for p in removed:
+            ps = pos_of.get(p)
+            if ps:
+                need[ps] = need.get(ps, 0) + 1
+        keep += _roster_fill(model, team_id, keep, need)
+    return Lineup(team_id, keep, source="last game", removed=removed)
 
 
 def lineup(model: M.PLLModel, game_id: Optional[str], team_id: str, date: str) -> Lineup:
@@ -159,7 +202,10 @@ def player_table(model: M.PLLModel) -> pd.DataFrame:
     new = cr[~cr.player_id.isin(st.player_id)][["player_id", "name", "team_id", "pos"]]
     out = pd.concat([st, new.assign(last_game=pd.NaT)], ignore_index=True)
     cur = dict(zip(cr.player_id, cr.team_id))
-    out["current_team"] = out.player_id.map(cur).fillna(out.team_id)
+    # current team = the official current roster only. Before, anyone off it kept the last team he played
+    # for, so retired / released players stayed on teams forever (55-76 per team instead of 25-30).
+    # With no roster file at all (fresh pipeline) fall back to the last team.
+    out["current_team"] = out.player_id.map(cur).fillna("" if len(cr) else out.team_id)
     out["injury"] = out.player_id.map(dict(zip(cr.player_id, cr.injury))).fillna("")
     return out
 

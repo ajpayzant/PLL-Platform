@@ -55,6 +55,8 @@ class SeasonProjection:
     levers: dict = field(default_factory=dict)
     overrides: dict = field(default_factory=dict)
     lineups: dict = field(default_factory=dict)
+    roster_shift: dict = field(default_factory=dict)  # goals/game from your roster overrides (PAR)
+    offseason: dict = field(default_factory=dict)     # goals/game from roster turnover since last season
 
 
 # ---------------------------------------------------------------- schedule
@@ -105,9 +107,15 @@ def depth_chart(model: M.PLLModel, team: str, tbl: pd.DataFrame | None = None) -
         else:
             score[p] = (0, 0.0, 0.0)
     out = []
+    short = 0
     for pos, k in POS_SHAPE.items():
-        cand = roster[roster.pos == pos].player_id.tolist()
-        out += sorted(cand, key=lambda p: score[p], reverse=True)[:k]
+        cand = sorted(roster[roster.pos == pos].player_id.tolist(), key=lambda p: score[p], reverse=True)[:k]
+        out += cand
+        if pos != "G":
+            short += k - len(cand)
+    if short:   # a position is thin (e.g. one healthy LSM): fill with the best spare skaters
+        spare = roster[(roster.pos != "G") & ~roster.player_id.isin(out)].player_id.tolist()
+        out += sorted(spare, key=lambda p: score[p], reverse=True)[:short]
     return out
 
 
@@ -193,6 +201,30 @@ def default_lineups(model: M.PLLModel, as_of: str | None = None, moves: dict | N
     return out
 
 
+OFFSEASON_DAMP = 0.6     # share of the roster-turnover value credited (the rest: last season's results stand)
+
+
+def _offseason_shift(model: M.PLLModel, teams: list, lineups: dict, par: dict) -> dict:
+    """Goals of margin per game from roster turnover since last season, league-relative and damped."""
+    P = model._P
+    last = int(P.season.max()) if len(P) else 0
+    P = P[P.season == last]
+    raw = {}
+    for t in teams:
+        x = P[P.team_id == t]
+        ng = x.game_id.nunique()
+        if not ng:
+            continue
+        share = x.groupby("player_id").game_id.nunique() / ng
+        was = sum(par.get(str(p), 0.0) * s for p, s in share.items()) * 18 / max(share.sum(), 1)
+        now = sum(par.get(p, 0.0) for p in lineups.get(t, []))
+        raw[t] = now - was
+    if not raw:
+        return {}
+    avg = float(np.mean(list(raw.values())))
+    return {t: OFFSEASON_DAMP * (v - avg) for t, v in raw.items()}
+
+
 def _roster_table(model: M.PLLModel, moves: dict | None) -> pd.DataFrame:
     tbl = L.player_table(model).drop_duplicates("player_id").copy()
     for p, to in (moves or {}).items():
@@ -231,6 +263,9 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
     lu.update({t: list(v) for t, v in (lineups or {}).items()})
     for t in lu:                                       # removed / moved players never dress for the old team
         lu[t] = [p for p in lu[t] if moves.get(p, t) == t]
+    for t in (ov.get("depth") or {}):                 # a signing made after a custom depth chart still dresses
+        if t in lu:
+            lu[t] += [p for p, to in moves.items() if to == t and p not in lu[t]]
 
     # project each remaining game (means only) and collect per-game player means
     proj_date = max(as_of, str(rem.date.min())) if len(rem) else as_of
@@ -272,6 +307,14 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
         if abs(shift) > 1e-6:
             roster_shift[t] = shift
             levers[t] = levers.get(t, 0.0) + shift
+    # off season: team ratings come from last season's results, but players have left and joined since. Value
+    # the projected depth chart against who actually played last season (games-weighted PAR), relative to
+    # the league (the depth chart's best-18 always beats a season of injuries and rotation), damped.
+    offseason = {}
+    if off:
+        offseason = _offseason_shift(model, teams, base_lu, par)
+        for t, v in offseason.items():
+            levers[t] = levers.get(t, 0.0) + v
     playoff_adj = {t: v.get("playoff", 0.0) for t, v in team_ov.items()}
     for t, v in levers.items():
         h, a = remd.home_team_id == t, remd.away_team_id == t
@@ -421,7 +464,8 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
         pl[s] = pl[f"a_{s}"] + pl[f"r_{s}"]
     pl = pl.reset_index().rename(columns={"index": "player_id"})
     return SeasonProjection(yr, as_of, mode if len(remd) else "complete", played, remd, out, seeds, pl,
-                            conf=conf, wins_dist=wins, n_sims=n, sigma=sig_m, levers=dict(levers), overrides=ov, lineups=lu)
+                            conf=conf, wins_dist=wins, n_sims=n, sigma=sig_m, levers=dict(levers), overrides=ov, lineups=lu,
+                            roster_shift=roster_shift, offseason=offseason)
 
 
 def leader_probs(sp: SeasonProjection, stat: str, top: int = 15, n: int = 4000, seed: int = 3) -> pd.DataFrame:
