@@ -64,7 +64,7 @@ def projections() -> None:
     for p in PROJ_PAGES:
         check(p, run("projections_app.py", p, day=d), need_tables=p not in ("history", "lineups", "season_overrides"))
     # tabs only run when opened (lazy tabs): open each one
-    for page, key, labels in (("game", "game_tab", ["Goalies & faceoffs", "Chart", "Projected vs actual", "BOSS export", "Overrides"]),
+    for page, key, labels in (("game", "game_tab", ["Goalies & faceoffs", "Chart", "Projected vs actual", "BOSS export", "Edit lineup"]),
                               ("slate", "slate_tab", ["Goalies & faceoffs"]),
                               ("trends", "trends_tab", ["Streaks", "Hit rates", "Matchups", "Milestones", "Teams"]),
                               ("season", "se_pview", ["League leaders"])):
@@ -87,7 +87,7 @@ def projections() -> None:
     saved = store.load().get(f"custom-{d}|WAT") or {}
     up = home_score(run("projections_app.py", "game", **cm))
     at = run("projections_app.py", "lineups", **cm)
-    [b for b in at.button if b.label == "Reset all overrides"][1].click()
+    [b for b in at.button if b.label == "Reset all overrides" and "WAT" in str(b.key)][0].click()
     at.run()
     back = home_score(run("projections_app.py", "game", **cm))
     ok = up > base * 1.08 and abs(back - base) < 0.3 and saved.get("off") == 1.15 and len(saved.get("players", [])) >= 17

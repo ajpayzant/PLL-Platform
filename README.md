@@ -4,7 +4,7 @@ One repo for Premier Lacrosse League data, the projection model and two Streamli
 
 | App | Entry | What it is |
 |---|---|---|
-| **PLL Projections** | `projections_app.py` | Game and player projections for upcoming games: fair moneyline / spread / total, every player prop with fair prices, lineups with player and team ratings, BOSS Tool export, Trends (form, streaks, hit rates, matchups, milestones), Season & playoffs (rest-of-season or next-season standings, playoff and title odds, player season totals and leader odds), graded history. |
+| **PLL Projections** | `projections_app.py` | Game and player projections for upcoming games: fair moneyline / spread / total, every player prop with fair prices, lineups with player and team ratings, BOSS Tool export, Trends (form, streaks, hit rates, matchups, milestones), Season pages (Standings, Playoffs, Player totals, Season overrides: rest-of-season or next-season standings, playoff and title odds, player totals and leader odds, roster / depth chart / team strength overrides), graded history. |
 | **PLL Analytics** | `analytics_app.py` | Stats-only reference, no projections. League (schedule, Game centre with score flow and runs, leaderboards), Teams (profiles, styles, Possessions & shooting, matchup history), Players (PAR ratings, profiles, Assist network, goalies & faceoffs, comparisons). Use it alongside the Projections app when deciding on overrides. |
 
 Both apps read the same data: a warehouse built by GitHub Actions and published to this repo's
@@ -63,19 +63,22 @@ turnovers and 2-point goals, which are within 0.006 of it.
 - **Slate**: every game on a date (game cards, all players, goalies and faceoffs; a Faceoffs view
   with win %, projected FOW and balanced lines).
 - **Game**: one game in depth; alternate lines; projected vs actual once final; **BOSS export**;
-  an Overrides tab with the same team / player overrides as Lineups.
+  an Edit lineup tab with the same team / player overrides as Lineups.
 - **Props**: one stat across the slate with balanced line, fair over / under and the X+ ladder.
 - **Lineups**: who dresses, the starting goalie; team overrides (offence, defence, margin, pace,
   faceoff win %, save %) and player overrides (overall, scoring, shots, GB & CT, FO / saves). A saved
   lineup drives every page and the BOSS file. Default lineup = the PLL gameday roster when published,
-  otherwise the team's last game minus players listed Out / IR.
+  otherwise the team's last game minus players listed Out / IR or no longer on the team (the official
+  current roster decides who is on a team; anyone else is a free agent).
 - **Trends**: hot & cold, streaks (only runs that are rare at the player's usual rate, at lines from
   1+ to 6+ points), hit rates, matchups, milestones, team form.
-- **Season & playoffs**: Regular season (standings, win totals, final position), Playoffs (round odds,
-  bracket, head-to-head), Player totals, Leaders, and Season overrides (team strength regular season /
-  playoffs, roster moves, depth charts, expected games and player ratings), saved per season.
+- **Season** (four pages): Standings (win totals, final position), Playoffs (round odds, bracket,
+  head-to-head), Player totals (season totals and league-leader odds), Season overrides (league
+  overview, then per team: roster & depth chart with games and rating %, sign / trade / release, team
+  strength for the regular season and playoffs), saved per season. Off season, team strength also
+  moves with roster turnover since last season.
 - **History**: the pre-game projections the refresh workflow saved, graded against results.
-- The sidebar switches probabilities between % and fair American odds; "Custom matchup" projects any
+- The sidebar shows chances as percent or fair American odds; "Custom matchup" projects any
   pairing on any date (useful off season).
 
 ## Data refresh (GitHub Actions)

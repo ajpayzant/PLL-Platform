@@ -186,12 +186,30 @@ def american(p) -> str:
 
 
 def odds_mode() -> bool:
-    return st.session_state.get("prob_view", "%") == "Fair odds"
+    return st.session_state.get("prob_view", "Percent") == "Fair odds"
 
 
 def odds_toggle():
-    st.sidebar.segmented_control("Probabilities", ["%", "Fair odds"], default="%", key="prob_view",
-                                 help="Fair odds = the no-vig American price implied by the model's probability.")
+    st.sidebar.segmented_control("Show chances as", ["Percent", "Fair odds"], default="Percent", key="prob_view",
+                                 help="Fair odds = the American price with no bookmaker margin, implied by the model's "
+                                      "probability (e.g. 50% = +100, 60% = -150).")
+
+
+POS_HELP = ("A attack · M midfield · FO faceoff · SSDM short-stick defensive midfield · LSM long-stick midfield · "
+            "D defence · G goalie")
+LINEUP_SOURCE = {"override": "Your lineup", "gameday roster": "PLL gameday roster",
+                 "last game": "Last game, updated for roster and injuries"}
+
+
+def day_kicker(day: str) -> str:
+    """Header kicker for a date page: Today, Final (all games played) or Upcoming."""
+    if day == str(dt.date.today()):
+        return "Today"
+    g = schedule()
+    g = g[g.date == day]
+    if len(g) and g.final.all():
+        return "Final"
+    return "Upcoming" if day > str(dt.date.today()) else "Past date"
 
 
 def ge(lad, k: int) -> float:
@@ -204,16 +222,16 @@ def esc(x) -> str:
 
 
 # prop columns: header -> (stat, k) meaning P(stat >= k), i.e. the over on k - 0.5
-PROPS = {f"o{k - 0.5:g} {SHORT[s]}": (s, k) for s, ks in {
+PROPS = {f"{k}+ {SHORT[s]}": (s, k) for s, ks in {
     "points": (1, 2, 3, 4), "goals": (1, 2, 3), "assists": (1, 2), "two_point_goals": (1,),
     "shots": (3, 5, 7), "shots_on_goal": (2, 3, 4), "ground_balls": (1, 2, 3, 5), "caused_turnovers": (1, 2)}.items()
     for k in ks}
 VIEWS = {
-    "Overview": ["PTS", "G", "A", "Shots", "SOG", "GB", "o0.5 PTS", "o1.5 PTS", "o2.5 PTS", "o0.5 G", "o1.5 G"],
-    "Scoring": ["PTS", "G", "2PG", "A", "o0.5 PTS", "o1.5 PTS", "o2.5 PTS", "o3.5 PTS", "o0.5 G", "o1.5 G", "o2.5 G",
-                "o0.5 A", "o1.5 A", "o0.5 2PG"],
-    "Shooting": ["Shots", "SOG", "G", "o2.5 Shots", "o4.5 Shots", "o6.5 Shots", "o1.5 SOG", "o2.5 SOG", "o3.5 SOG"],
-    "Defence & possession": ["GB", "CT", "TO", "o0.5 GB", "o1.5 GB", "o2.5 GB", "o4.5 GB", "o0.5 CT", "o1.5 CT"],
+    "Overview": ["PTS", "G", "A", "Shots", "SOG", "GB", "1+ PTS", "2+ PTS", "3+ PTS", "1+ G", "2+ G"],
+    "Scoring": ["PTS", "G", "2PG", "A", "1+ PTS", "2+ PTS", "3+ PTS", "4+ PTS", "1+ G", "2+ G", "3+ G",
+                "1+ A", "2+ A", "1+ 2PG"],
+    "Shooting": ["Shots", "SOG", "G", "3+ Shots", "5+ Shots", "7+ Shots", "2+ SOG", "3+ SOG", "4+ SOG"],
+    "Defence & possession": ["GB", "CT", "TO", "1+ GB", "2+ GB", "3+ GB", "5+ GB", "1+ CT", "2+ CT"],
 }
 ID_COLS = ["Team", "Pos", "Player"]
 
@@ -244,16 +262,23 @@ def show(t: pd.DataFrame, view: str | None = None, height="auto"):
     else:
         t[pcols] = (t[pcols] * 100).round()
     cfg = {c: st.column_config.NumberColumn(c, format="%.2f", width="small") for c in SHORT.values()}
-    cfg |= {c: st.column_config.ProgressColumn(c, format="%d%%", min_value=0, max_value=100, width=78) for c in pcols}
+    cfg |= {c: st.column_config.ProgressColumn(
+        c, format="%d%%", min_value=0, max_value=100, width=78,
+        help=f"Chance of {PROPS[c][1]} or more {LONG[PROPS[c][0]].lower()} (the over on {PROPS[c][1] - 0.5:g})")
+        for c in pcols}
+    if odds_mode():
+        cfg |= {c: st.column_config.TextColumn(
+            c, width=70, help=f"Fair price for {PROPS[c][1]} or more {LONG[PROPS[c][0]].lower()}")
+            for c in t.columns if c in PROPS}
     cfg["Team"] = st.column_config.TextColumn("Team", width=50, pinned=True)
-    cfg["Pos"] = st.column_config.TextColumn("Pos", width=52, pinned=True)
+    cfg["Pos"] = st.column_config.TextColumn("Pos", width=52, pinned=True, help=POS_HELP)
     cfg["Player"] = st.column_config.TextColumn("Player", width=160, pinned=True)
     st.dataframe(t, hide_index=True, column_config=cfg, width="stretch", height=height)
 
 
 def view_picker(key: str) -> str:
     return st.segmented_control("View", list(VIEWS) + ["Faceoffs"], default="Overview", key=key,
-                                help="Which stats to show. Probabilities are for the over. Faceoffs: each "
+                                help="Which stats to show. k+ columns = chance of k or more. Faceoffs: each "
                                      "specialist's projected wins, win %, line and alternate lines.") or "Overview"
 
 
@@ -278,6 +303,7 @@ def faceoff_table(p: pd.DataFrame, opp: dict | None = None):
         rows.append(d)
     t = pd.DataFrame(rows).sort_values("Proj FOW", ascending=False)
     alts = {f"o{k:+d}": f"Over line {k:+d}" for k in (-3, -2, -1, 1, 2, 3)}
+    t["Vs"] = t.Vs.map(lambda x: f"vs {x}" if x else "")
     t = t.rename(columns=alts)
     pc = ["Over", "Under"] + list(alts.values())
     t, cfg = _pct_cols(t, pc)
@@ -287,10 +313,8 @@ def faceoff_table(p: pd.DataFrame, opp: dict | None = None):
             "Line": st.column_config.NumberColumn(format="%.1f", width="small"),
             "Player": st.column_config.TextColumn(pinned=True, width=150)}
     st.dataframe(t, hide_index=True, width="stretch", column_config=cfg, height=ui.fit_height(len(t)))
-    st.caption("Line = the half-point line closest to 50/50. Over line ±k = probability of the over at the line k wins "
-               "above or below it. Faceoff wins follow each simulated game's draw count (more scoring = more "
-               "draws) and the specialist's log5 win rate against the opposing specialist; set a win % on the "
-               "Overrides tab or Lineups to change it.")
+    st.caption("Line = the half-point line closest to 50/50. Over line +1 = the over on a line one win higher. "
+               "Set a different win % on Lineups or the Game page's Edit lineup tab.")
 
 
 # ---------------------------------------------------------------- game markets
@@ -403,7 +427,7 @@ def pick_game(day: str):
     """Returns (game_id or None, home, away, playoff, schedule row or None)."""
     g = schedule()
     g = g[g.date == day]
-    label = {r.game_id: f"{r.away_team_id} @ {r.home_team_id}" for r in g.itertuples()}
+    label = {r.game_id: f"{L.team_name(r.away_team_id)} @ {L.team_name(r.home_team_id)}" for r in g.itertuples()}
     label[CUSTOM] = "Custom matchup…"
     gid = st.sidebar.selectbox("Game", list(label), format_func=label.get, key=f"game_{day}")
     if gid == CUSTOM:
@@ -432,7 +456,7 @@ def page_slate():
     odds_toggle()
     games = schedule()
     games = games[games.date == day]
-    ui.header(f"Slate · {pd.Timestamp(day):%A, %B %d}".replace(" 0", " "), kicker="Today",
+    ui.header(f"Slate · {pd.Timestamp(day):%A, %B %d}".replace(" 0", " "), kicker=day_kicker(day),
               sub=f"{len(games)} game{'s' * (len(games) != 1)} · every dressed player, simulated {N_SIMS:,} times",
               meta=fresh())
     if games.empty or no_fit(day):
@@ -445,14 +469,17 @@ def page_slate():
         title = f"{r.away_team_id} @ {r.home_team_id} · {ui.et(r.start, '%I:%M %p ET').lstrip('0')}"
         if r.final:
             title += f" · final {int(r.away_score)}-{int(r.home_score)}"
-        src = {h.source, a.source}
-        title += f" · lineups: {', '.join(sorted(src))}"
-        cards.append(board_html(pr, small=True, title=title))
+        if "override" in {h.source, a.source}:
+            title += " · your lineup"
+        cards.append((r.game_id, board_html(pr, small=True, title=title)))
     for i in range(0, len(cards), 2):
         cols = st.columns(2)
-        for c, h_ in zip(cols, cards[i:i + 2]):
+        for c, (gid_, h_) in zip(cols, cards[i:i + 2]):
             with c:
                 st.html(ui.CSS + BOARD_CSS + h_)
+                if st.button("Open game", key=f"open_{gid_}", type="tertiary", icon=":material/arrow_forward:"):
+                    st.session_state[f"game_{day}"] = gid_
+                    st.switch_page(PAGES["game"])
     p = pd.concat([x["players"] for x in prs], ignore_index=True)
     tab_p, tab_s = st.tabs(["Players", "Goalies & faceoffs"], key="slate_tab", on_change="rerun")
     with tab_p:
@@ -475,11 +502,9 @@ def page_slate():
             t = t[t.Pos.isin(pos)] if pos else t
             if search:
                 t = t[t.Player.str.contains(search, case=False, na=False)]
-            sortable = [c for c in VIEWS[view] if c in t]
-            sort = st.selectbox("Sort by", sortable, key=f"sl_sort_{view}", width=200)
-            t = t.sort_values(sort, ascending=False)
+            t = t.sort_values(VIEWS[view][0], ascending=False)
             show(t, view, height=min(760, ui.fit_height(len(t))))
-            st.caption(f"{len(t)} players · probabilities are for the over; switch the sidebar to Fair odds for no-vig prices.")
+            st.caption(f"{len(t)} players · click a column header to sort · k+ = chance of k or more.")
             st.download_button("Download all columns (CSV)", t.to_csv(index=False), f"pll_projections_{day}.csv", "text/csv")
     with tab_s:
         if tab_s.open:
@@ -525,21 +550,21 @@ def specialists(p: pd.DataFrame):
 def team_panel(team: str, lu: L.Lineup, p: pd.DataFrame, nm: dict, score: float):
     tp = p[p.Team == team]
     st.markdown(f"#### {esc(L.team_name(team))}")
-    pills = ui.pill(f"Lineup: {lu.source}", "green" if lu.source != "last game" else "grey")
+    pills = ui.pill(LINEUP_SOURCE.get(lu.source, lu.source), "amber" if lu.source == "override" else "grey")
     g = tp[tp.Pos == "G"]
     if len(g):
         pills += ui.pill(f"G {g.Player.iloc[0]}")
-    if lu.off != 1 or lu.dfn != 1:
-        pills += ui.pill(f"Levers off ×{lu.off:.2f} / def ×{lu.dfn:.2f}", "amber")
+    if lu.off != 1 or lu.dfn != 1 or lu.team:
+        pills += ui.pill("Team overrides", "amber")
     st.markdown(pills, unsafe_allow_html=True)
     if lu.removed:
-        st.caption("Left out (current roster): " + ", ".join(f"{nm.get(k, k)} ({v})" for k, v in lu.removed.items()))
+        st.caption("Left out: " + ", ".join(f"{nm.get(k, k)} ({v})" for k, v in lu.removed.items()))
     a, b, c, d = st.columns(4)
     a.metric("Score", f"{score:.1f}", help="Projected score (2-point goals count 2)")
     b.metric("Shots", f"{tp.shots.sum():.1f}")
-    c.metric("Ground balls", f"{tp.ground_balls.sum():.1f}")
+    c.metric("GBs", f"{tp.ground_balls.sum():.1f}", help="Ground balls")
     fo = tp[tp.Pos == "FO"]
-    d.metric("FO%", f"{fo.fo_pct.iloc[0]:.0%}" if len(fo) and "fo_pct" in fo and pd.notna(fo.fo_pct.iloc[0]) else "—")
+    d.metric("FO %", f"{fo.fo_pct.iloc[0]:.0%}" if len(fo) and "fo_pct" in fo and pd.notna(fo.fo_pct.iloc[0]) else "—")
 
 
 def actual_box(game_id: str) -> pd.DataFrame:
@@ -571,30 +596,31 @@ def page_game():
     with right:
         team_panel(home, hl, p, nm, pr['mu_h'])
     st.divider()
-    c1, c2 = st.columns([1, 3])
-    team = c1.segmented_control("Team", [away, home], default=away, key=f"gv_{gid}_{home}_{away}") or away
-    with c2:
-        view = view_picker("game_view")
+    team = st.segmented_control("Team", [away, home], default=away, key=f"gv_{gid}_{home}_{away}",
+                                format_func=L.team_name,
+                                help="Which team the Players table and the Edit lineup tab show") or away
     t = player_table(p[p.Team == team])
-    tabs = st.tabs(["Players", "Goalies & faceoffs", "Chart", "Projected vs actual", "BOSS export", "Overrides"],
+    tabs = st.tabs(["Players", "Goalies & faceoffs", "Chart", "Projected vs actual", "BOSS export", "Edit lineup"],
                    key="game_tab", on_change="rerun")   # lazy: only the open tab runs
     with tabs[5]:
         if tabs[5].open:
             m, _ = fitted(day)
             default = L.default_lineup(m, gid, team)
             lu = hl if team == home else al
-            st.caption(f"Overrides for **{L.team_name(team)}** in this game (switch team above). They save to the same "
-                       "place as Lineups and drive every page and the BOSS file.")
+            st.caption(f"Changes for **{L.team_name(team)}** in this game (switch team above). Same as the Lineups "
+                       "page; they drive every page and the BOSS file.")
             team_editor(day, gid, lu, default, players(day), p[p.Team == team], pr["mu_h" if team == home else "mu_a"],
                         pr["mu_h" if team == home else "mu_a"], tabs=("Team", "Players", "Changes"))
             with st.expander("How overrides work"):
                 st.markdown(OVERRIDE_HELP)
     with tabs[0]:
-        if tabs[0].open and view == "Faceoffs":
-            faceoff_table(p, {home: away, away: home})
-        elif tabs[0].open:
-            show(t, view, height=ui.fit_height(len(t)))
-            st.caption("Attack, midfield, faceoff, short-stick D-mid, LSM, defence. Change who dresses on Lineups.")
+        if tabs[0].open:
+            view = view_picker("game_view")
+            if view == "Faceoffs":
+                faceoff_table(p, {home: away, away: home})
+            else:
+                show(t, view, height=ui.fit_height(len(t)))
+                st.caption("k+ = chance of k or more · hover a column for details · change who dresses on Edit lineup.")
     with tabs[1]:
         if tabs[1].open:
             specialists(p)
@@ -649,7 +675,7 @@ def page_game():
 def page_props():
     day = pick_day()
     odds_toggle()
-    ui.header(f"Props · {pd.Timestamp(day):%A, %B %d}".replace(" 0", " "), kicker="Today",
+    ui.header(f"Props · {pd.Timestamp(day):%A, %B %d}".replace(" 0", " "), kicker=day_kicker(day),
               sub="Every player on the date for one stat: balanced line, fair over / under and the X+ ladder",
               meta=fresh())
     games = schedule()
@@ -659,11 +685,17 @@ def page_props():
         return
     p = pd.concat([project(day, r.game_id, r.home_team_id, r.away_team_id, r.competition_type == "post")[0]["players"]
                    for r in games.itertuples()], ignore_index=True)
-    c1, c2 = st.columns([3, 2])
-    stat = c1.segmented_control("Stat", list(LONG), format_func=lambda s: SHORT[s], default="points", key="pp_stat") or "points"
-    teams = c2.multiselect("Teams", sorted(p.Team.unique()), placeholder="All teams", key="pp_teams")
+    stat = st.segmented_control("Stat", list(LONG), format_func=lambda s: LONG[s], default="points",
+                                key="pp_stat") or "points"
+    c1, c2, c3 = st.columns([2, 1.6, 1.2])
+    teams = c1.multiselect("Teams", sorted(p.Team.unique()), placeholder="All teams", key="pp_teams")
+    pos = c2.multiselect("Position", list(POS_ORDER), placeholder="All", key="pp_pos")
+    search = c3.text_input("Find player", placeholder="Name", key="pp_find")
     q = p[p[stat].notna()] if stat in p else p.iloc[0:0]
     q = q[q.Team.isin(teams)] if teams else q
+    q = q[q.Pos.isin(pos)] if pos else q
+    if search:
+        q = q[q.Player.str.contains(search, case=False, na=False)]
     q = q[q[stat] >= (0.05 if stat not in ("saves", "faceoffs_won") else 1)].sort_values(stat, ascending=False)
     if q.empty:
         st.info("Nobody projected for this stat.")
@@ -674,12 +706,14 @@ def page_props():
         lad = getattr(r, f"{stat}_lad")
         line = PR.balanced_line(lad)
         po = PR.p_over(lad, line) or 0.0
-        d = {"Team": r.Team, "Pos": r.Pos, "Player": r.Player, "Proj": getattr(r, stat), "Line": line,
+        d = {"Player": r.Player, "Team": r.Team, "Pos": r.Pos, "Proj": getattr(r, stat), "Line": line,
              "Over": po, "Under": 1 - po}
         d |= {f"{k}+": ge(lad, k) for k in range(1, kmax + 1)}
         rows.append(d)
     t = pd.DataFrame(rows)
-    pc = ["Over", "Under"] + [f"{k}+" for k in range(1, kmax + 1)]
+    keep_k = [f"{k}+" for k in range(1, kmax + 1) if t[f"{k}+"].max() >= 0.03]
+    t = t.drop(columns=[f"{k}+" for k in range(1, kmax + 1) if f"{k}+" not in keep_k])
+    pc = ["Over", "Under"] + keep_k
     if odds_mode():
         t[pc] = t[pc].map(american)
         cfg = {}
@@ -687,9 +721,11 @@ def page_props():
         t[pc] = (t[pc] * 100).round()
         cfg = {c: st.column_config.ProgressColumn(c, format="%d%%", min_value=0, max_value=100, width=70) for c in pc}
     cfg |= {"Proj": st.column_config.NumberColumn(format="%.2f"), "Line": st.column_config.NumberColumn(format="%.1f"),
-            "Player": st.column_config.TextColumn(pinned=True, width=160)}
+            "Player": st.column_config.TextColumn(pinned=True, width=160),
+            "Pos": st.column_config.TextColumn(width=52, help=POS_HELP)}
     st.dataframe(t, hide_index=True, width="stretch", height=min(800, ui.fit_height(len(t))), column_config=cfg)
-    st.caption("Line = the half-point line closest to 50/50 · k+ = probability of k or more · all prices no-vig.")
+    st.caption(f"{len(t)} players · Line = the half-point line closest to 50/50 · k+ = chance of k or more · "
+               "click a column header to sort.")
     st.download_button("Download CSV", t.to_csv(index=False), f"pll_{stat}_{day}.csv", "text/csv")
 
 
@@ -789,8 +825,9 @@ def _lineup_table(lu: L.Lineup, tbl: pd.DataFrame, proj: pd.DataFrame) -> pd.Dat
                      "Inj": {"O": "Out", "IR": "IR", "D": "Doubtful", "Q": "Quest."}.get(inj, inj),
                      "_proj": pv, "Proj": f"{pv:.2f} {role_lab}" if pd.notna(pv) else ("backup" if pos == "G" else "—"),
                      "Share": 100 * val("points") / team_pts if team_pts and pos != "G" else np.nan,
-                     "Rating": RATING_OF.get(adj, "Custom"), "Custom %": adj,
-                     "More": "✱" if isinstance(v, dict) and len(v) > (1 if "all" in v else 0) else "",
+                     "Rating": RATING_OF.get(adj, f"Custom ({adj}%)") +
+                     (" ✱" if isinstance(v, dict) and len(v) > (1 if "all" in v else 0) else ""),
+                     "Custom %": adj,
                      "player_id": pid})
     t = pd.DataFrame(rows)
     if t.empty:
@@ -831,16 +868,17 @@ def matchup_card(pr: dict, base: dict, hl: L.Lineup, al: L.Lineup) -> str:
     def delta(v, b):
         d = v - b
         if not changed or abs(d) < 0.05:
-            return "<span class='dl eq'>model lineup</span>" if not changed else "<span class='dl eq'>no change</span>"
+            return "" if not changed else "<span class='dl eq'>no change</span>"
         return f"<span class='dl {'up' if d > 0 else 'dn'}'>{d:+.1f} vs default</span>"
 
-    src = {"override": "Your overrides", "gameday roster": "PLL gameday roster", "last game": "Last game, minus Out / IR"}
+    src = LINEUP_SOURCE
     dwp = (ph - mb["p_home"]) * 100
     wtxt = f" · {dwp:+.0f} pts" if changed and abs(dwp) >= 0.5 else ""
     return (f"<div class='mu'><div class='side'><span class='nm'>{esc(L.team_name(pr['away']))}</span>"
             f"<span class='src'>{esc(src.get(al.source, al.source))}</span><span class='sc'>{pr['mu_a']:.1f}</span>"
             f"{delta(pr['mu_a'], base['mu_a'])}</div>"
-            f"<div class='mid'><div class='wpl'><span>{pa:.0%}</span><span>win probability{wtxt}</span><span>{ph:.0%}</span></div>"
+            f"<div class='mid'><div class='wpl'><span>{american(pa) if odds_mode() else f'{pa:.0%}'}</span>"
+            f"<span>win probability{wtxt}</span><span>{american(ph) if odds_mode() else f'{ph:.0%}'}</span></div>"
             f"<div class='wp'><span style='width:{pa:.1%};background:{ACT}'></span>"
             f"<span style='width:{ph:.1%};background:{PROJ}'></span></div>"
             f"<div class='tot'>Total {pr['mu_a'] + pr['mu_h']:.1f} · fair {american(ph)} home</div></div>"
@@ -851,7 +889,7 @@ def matchup_card(pr: dict, base: dict, hl: L.Lineup, al: L.Lineup) -> str:
 
 def team_header(team: str, lu: L.Lineup, t: pd.DataFrame, score: float, base_score: float):
     d = score - base_score
-    badge = ui.pill("Overrides saved", "amber") if lu.source == "override" else ui.pill("Default", "green")
+    badge = ui.pill("Overrides saved", "amber") if lu.source == "override" else ui.pill("Default lineup", "grey")
     st.html(ui.CSS + LINEUP_CSS + f"<div class='tm-h'><span class='n'>{esc(L.team_name(team))}</span>"
             f"<span>{badge}<b style='font-size:1.05rem'>{score:.1f}</b> "
             f"<span style='color:var(--ink2);font-size:.8rem'>{'(%+.1f)' % d if abs(d) >= 0.05 else ''}</span></span></div>"
@@ -866,44 +904,52 @@ def lineup_panel(day: str, gid, lu: L.Lineup, tbl: pd.DataFrame, t: pd.DataFrame
     with st.form(key=f"{key}_form", border=False):
         edited = st.data_editor(
             t, key=f"{key}_table", hide_index=True, width="stretch", height=ui.fit_height(len(t)),
-            disabled=["Pos", "Player", "Inj", "Proj", "Share", "More"],
-            column_order=["Dress", "Pos", "Player", "Inj", "Proj", "Share", "Rating", "Custom %", "More"],
+            disabled=["Pos", "Player", "Inj", "Proj", "Share"],
+            column_order=["Dress", "Pos", "Player"] + ([] if len(t) and t.Inj.eq("").all() else ["Inj"])
+            + ["Proj", "Share", "Rating"],
             column_config={
                 "Dress": st.column_config.CheckboxColumn("✓", width=36, help="Untick to scratch"),
-                "Pos": st.column_config.TextColumn("Pos", width=48),
-                "Player": st.column_config.TextColumn("Player", width=135),
+                "Pos": st.column_config.TextColumn("Pos", width=48, help=POS_HELP),
+                "Player": st.column_config.TextColumn("Player", width=125),
                 "Inj": st.column_config.TextColumn("Inj", width=52, help="Current-roster injury status"),
                 "Proj": st.column_config.TextColumn("Proj", width=78,
                                                     help="Role stat: points (A/M), FOW, GB (D, LSM, SSDM), saves"),
                 "Share": st.column_config.ProgressColumn("Pts share", format="%.0f%%", min_value=0, max_value=25,
                                                          width=82, help="Share of the team's projected points"),
                 "Rating": st.column_config.SelectboxColumn(
-                    "Rating", options=list(RATINGS) + ["Custom"], width=128, required=True,
-                    help="Scale his whole projection. Teammates absorb the difference; the team total moves only "
-                         "with team overrides. Stat-by-stat overrides are on the Players tab."),
-                "Custom %": st.column_config.NumberColumn("%", min_value=30, max_value=160, step=5, width=52,
-                                                          help="Custom rating, used when Rating is Custom"),
-                "More": st.column_config.TextColumn("", width=28, help="✱ = stat-group overrides on the Players tab"),
+                    "Rating", options=list(RATINGS) + (sorted(set(t.Rating) - set(RATINGS)) if len(t) else []),
+                    width=130, required=True,
+                    help="Scale his whole projection; teammates absorb the difference. Any % or stat-by-stat "
+                         "changes: Players tab (✱ = has stat-group changes)."),
                 "player_id": None})
         cur = set(t.player_id) if len(t) else set()
         own = tbl[(tbl.current_team == team) & ~tbl.index.isin(cur)].sort_values(["pos", "name"])
-        rest = tbl[(tbl.current_team != team) & ~tbl.index.isin(cur)].sort_values("name")
-        opts = list(own.index) + list(rest.index)
-        lab = {i: f"{tbl.at[i, 'name']} · {tbl.at[i, 'pos']} · {tbl.at[i, 'current_team']}"
+        rest = tbl[(tbl.current_team != team) & (tbl.current_team != "") & ~tbl.index.isin(cur)].sort_values("name")
+        fa = tbl[(tbl.current_team == "") & ~tbl.index.isin(cur)]
+        fa = fa[pd.to_datetime(fa.last_game, errors="coerce").dt.year >= dt.date.today().year - 2].sort_values("name")
+        opts = list(own.index) + list(rest.index) + list(fa.index)
+        lab = {i: f"{tbl.at[i, 'name']} · {tbl.at[i, 'pos']} · {tbl.at[i, 'current_team'] or 'free agent'}"
                + (f" · {tbl.at[i, 'injury']}" if tbl.at[i, "injury"] else "") for i in opts}
         add = st.multiselect("Add players", opts, format_func=lab.get, key=f"{key}_add",
                              placeholder=f"Search: {L.team_name(team)} roster first, then the league")
         saved = st.form_submit_button("Save lineup", type="primary", width="stretch")
-    b1, b2 = st.columns(2)
     hurt = t[t.Inj.isin(["Out", "IR", "Doubtful"])] if len(t) else t
-    scratch = b1.button(f"Scratch injured ({len(hurt)})", key=f"{key}_scr", width="stretch", disabled=hurt.empty)
-    reset = b2.button("Reset all overrides", key=f"{key}_reset", width="stretch", disabled=lu.source != "override")
+    scratch = reset = False
+    if len(hurt) or lu.source == "override":
+        b1, b2 = st.columns(2)
+        if len(hurt):
+            scratch = b1.button(f"Scratch injured ({len(hurt)})", key=f"{key}_scr", width="stretch",
+                                icon=":material/personal_injury:")
+        if lu.source == "override":
+            reset = b2.button("Reset all overrides", key=f"{key}_reset", width="stretch",
+                              icon=":material/restart_alt:")
     if saved:
         keep = edited[edited.Dress] if len(edited) else edited
         ids = list(keep.player_id) + [p for p in add if p not in set(keep.player_id)]
         adj = {}
         for _, r in keep.iterrows():
-            pct = RATINGS.get(r.Rating, r["Custom %"] if pd.notna(r["Custom %"]) else 100)
+            # presets by name; "Custom (x%)" or anything with ✱ keeps his current overall %
+            pct = RATINGS.get(str(r.Rating).removesuffix(" ✱"), r["Custom %"] if pd.notna(r["Custom %"]) else 100)
             old = lu.adj.get(r.player_id)
             if isinstance(old, dict):
                 adj[r.player_id] = {**old, "all": float(pct) / 100}
@@ -1018,8 +1064,8 @@ def player_overrides(day: str, gid, lu: L.Lineup, tbl: pd.DataFrame, t: pd.DataF
                 "FO / Saves %": st.column_config.NumberColumn(help="Faceoff wins (FO) or saves (G)", **pct),
                 "player_id": None, "role": None})
         go = st.form_submit_button("Apply player overrides", type="primary", width="stretch")
-    st.caption("100 = model. Scoring changes move teammates' share (the team score is set by team overrides); shots "
-               "and ground balls move on their own. Overall × group, so Overall 90 and Scoring 120 ≈ +8% points.")
+    st.caption("100 = model. Overall and group % multiply (90 × 120 ≈ +8% points). Scoring changes shift points "
+               "between teammates; the team score moves only with team overrides.")
     if go:
         adj = {}
         for _, r in ed.iterrows():
@@ -1113,7 +1159,8 @@ def page_lineups():
     if no_fit(day):
         return
     gid, home, away, playoff, row = pick_game(day)
-    ui.header(f"Lineups · {away} @ {home}", kicker="Today",
+    odds_toggle()
+    ui.header(f"Lineups · {L.team_name(away)} @ {L.team_name(home)}", kicker=day_kicker(day),
               sub="Who dresses, player and team overrides, the starting goalie. Saved overrides drive every page "
                   "and the BOSS file.",
               meta=ui.pill("Saved to: " + ("shared gist" if store.backend() == "gist" else "this machine"), "grey"))
@@ -1183,7 +1230,7 @@ def page_trends():
     from pll import trends as TR
     day = pick_day()
     odds_toggle()
-    ui.header(f"Trends · {pd.Timestamp(day):%A, %B %d}".replace(" 0", " "), kicker="Research",
+    ui.header(f"Trends · {pd.Timestamp(day):%A, %B %d}".replace(" 0", " "), kicker=day_kicker(day),
               sub="Hot and cold runs, streaks, hit rates, matchups and milestones for the date's players",
               meta=fresh())
     if no_fit(day):
@@ -1217,17 +1264,17 @@ def page_trends():
     if len(hot):
         r = hot.iloc[0]
         a.metric(f"Rarest streak · {r.Player}", f"{r.games} straight {r.streak}",
-                 f"usually {r.usual:.0%} · 1 in {1 / max(r.odds, 1e-6):,.0f}", delta_color="off")
+                 f"usually {r.usual:.0%} · 1 in {1 / max(r.odds, 1e-6):,.0f}", delta_color="off", delta_arrow="off")
     else:
         a.metric("Rarest streak", "—")
     reg = fm[fm.b_points >= TR.REGULAR_PTS] if len(fm) else fm
     if len(reg):
         r = reg.sort_values("heat", ascending=False).iloc[0]
         b.metric(f"Hottest · {r.Player}", f"{r.r_points * r.gp_r:.0f} PTS in {int(r.gp_r)}",
-                 f"usually {r.b_points * r.gp_r:.1f} · proj tonight {r.proj_pts:.1f}", delta_color="off")
+                 f"usually {r.b_points * r.gp_r:.1f} · proj tonight {r.proj_pts:.1f}", delta_color="off", delta_arrow="off")
         r = reg.sort_values("heat").iloc[0]
         c.metric(f"Coldest · {r.Player}", f"{r.r_points * r.gp_r:.0f} PTS in {int(r.gp_r)}",
-                 f"usually {r.b_points * r.gp_r:.1f} · proj tonight {r.proj_pts:.1f}", delta_color="off")
+                 f"usually {r.b_points * r.gp_r:.1f} · proj tonight {r.proj_pts:.1f}", delta_color="off", delta_arrow="off")
     else:
         b.metric("Hottest", "—")
         c.metric("Coldest", "—")
@@ -1236,7 +1283,7 @@ def page_trends():
         if len(r):
             r = r.iloc[0]
             d.metric(f"Milestone · {r.Player}", f"{r.target} PLL {r.stat.replace('_', ' ')}",
-                     f"needs {r.needs} · proj {r.proj:.1f}", delta_color="off")
+                     f"needs {r.needs} · proj {r.proj:.1f}", delta_color="off", delta_arrow="off")
         else:
             d.metric("Milestone watch", "—")
     else:
@@ -1256,16 +1303,22 @@ def page_trends():
                 def table(x):
                     st.dataframe(pd.DataFrame({
                         "Player": x.Player, "Team": x.Team, "Pos": x.Pos, "Tonight": x.Team.map(tonight),
-                        f"Last {TR.FORM_N} PTS": x.log, "PTS/g": x.r_points, "Usual": x.b_points, "Shots/g": x.r_shots,
-                        "Usual shots": x.b_shots, "Heat": x.heat, "Proj PTS": x.proj_pts, "What's behind it": x.driver}),
+                        f"Last {TR.FORM_N} PTS": x.log.map(lambda v: " · ".join(str(v).split())),
+                        "PTS now": x.r_points, "PTS usual": x.b_points, "Shots now": x.r_shots,
+                        "Shots usual": x.b_shots, "Form": x.heat, "Proj PTS": x.proj_pts, "Why": x.driver}),
                         hide_index=True, width="stretch", column_config={
                             "Player": st.column_config.TextColumn(pinned=True),
                             **{k: st.column_config.NumberColumn(format="%.2f", width="small")
-                               for k in ("PTS/g", "Usual", "Shots/g", "Usual shots", "Proj PTS")},
-                            "Heat": st.column_config.NumberColumn(format="%+.1f", width="small",
-                                                                  help="Points and shots in the last games against "
-                                                                       "his usual rates, in standard errors"),
-                            "What's behind it": st.column_config.TextColumn(width="large")})
+                               for k in ("PTS now", "PTS usual", "Shots now", "Shots usual", "Proj PTS")},
+                            "Form": st.column_config.NumberColumn(
+                                format="%+.1f", width="small",
+                                help="How far his recent games are above (+) or below (−) his usual. ±1 is notable, "
+                                     "±2 is rare. A run built on shooting % alone tends to fade; one built on more "
+                                     "shots tends to last."),
+                            "Proj PTS": st.column_config.NumberColumn(
+                                format="%.2f", width="small", help="The model's projection tonight (already weights "
+                                                                   "recent games)"),
+                            "Why": st.column_config.TextColumn(width="large")})
                 st.markdown("#### Running hot")
                 hot_, cold_ = fmv[fmv.heat > 0.25], fmv[fmv.heat < -0.25]
                 if len(hot_):
@@ -1277,9 +1330,7 @@ def page_trends():
                     table(cold_.sort_values("heat").head(15))
                 else:
                     st.caption("Nobody clearly below his usual rate.")
-                st.caption(f"Last {TR.FORM_N} games against his previous {TR.BASE_N} (this season and last). A run "
-                           "built on shooting % alone tends to fade; one built on more shots tends to last. Proj = the "
-                           "model's number tonight, which already weights recent games.")
+                st.caption(f"Per game. Now = his last {TR.FORM_N} games; usual = the {TR.BASE_N} before those.")
     with tabs[1]:
         if tabs[1].open:
             if sk.empty:
@@ -1307,13 +1358,9 @@ def page_trends():
                         help="How often he usually clears (drought: misses) this line: his games before the run, "
                              "shrunk toward his position")
                     st.dataframe(t, hide_index=True, width="stretch", column_config=cfg)
-                st.caption(f"Consecutive games played this season, at several lines (1+ to 6+ points, 1+ to 4+ goals, "
-                           f"assists, ground balls). A run is listed only when it's rare for that player: at his usual "
-                           f"rate, a run this long would happen less than {TR.RARE:.0%} of the time. So a 3-game point "
-                           f"streak by someone who scores almost every game isn't news; three straight 4+ point games "
-                           f"is. One row per player, his rarest run. Droughts only for lines he usually clears "
-                           f"(35%+ of games). Continues tonight = the model's chance he clears (or misses) the same "
-                           f"line again.")
+                st.caption(f"Active runs this season that are rare for that player: under {TR.RARE:.0%} likely at his "
+                           f"usual rate, so a point streak by someone who scores every game doesn't count. One row "
+                           f"per player. Continues tonight = the model's chance he does it again.")
     with tabs[2]:
         if tabs[2].open:
             c1, c2, c3, c4 = st.columns([3, 1, 2.2, 1.6])
@@ -1516,15 +1563,15 @@ def _season_metrics(sp, T: pd.DataFrame):
     fav = T.sort_values("champion", ascending=False).iloc[0]
     top_p = sp.players.sort_values("points", ascending=False).iloc[0] if len(sp.players) else None
     a, b, c, d = st.columns(4)
-    a.metric("Title favourite", fav.Team, f"{fav.champion:.0%} · fair {american(fav.champion)}", delta_color="off")
+    a.metric("Title favourite", fav.Team, f"{fav.champion:.0%} · fair {american(fav.champion)}", delta_color="off", delta_arrow="off")
     best = T.iloc[0]
     b.metric("Best projected record", f"{best.Team} {best.proj_w:.1f}-{best.proj_l:.1f}",
-             f"{best.w_p10:.0f}–{best.w_p90:.0f} wins in 8 of 10 seasons", delta_color="off")
+             f"{best.w_p10:.0f}–{best.w_p90:.0f} wins in 8 of 10 seasons", delta_color="off", delta_arrow="off")
     bub = T.iloc[(T.playoffs - 0.5).abs().argsort()[:1]].iloc[0]
-    c.metric("On the bubble", bub.Team, f"{bub.playoffs:.0%} to make the playoffs", delta_color="off")
+    c.metric("On the bubble", bub.Team, f"{bub.playoffs:.0%} to make the playoffs", delta_color="off", delta_arrow="off")
     if top_p is not None:
         d.metric("Projected points leader", top_p["name"], f"{top_p.points:.0f} points · {L.team_name(top_p.team)}",
-                 delta_color="off")
+                 delta_color="off", delta_arrow="off")
 
 
 def page_standings():
@@ -2038,8 +2085,9 @@ def page_history():
         g, p = pd.DataFrame(), pd.DataFrame()
         st.caption(f"History unavailable: {e}")
     if g.empty:
-        st.info("No graded games yet. The refresh workflow saves projections for every game in the coming week; "
-                "they appear here once those games are final. The walk-forward backtest is on How it works.")
+        st.info("No graded games yet. Projections are saved before each game and graded here once it's final.",
+                icon=":material/hourglass_empty:")
+        st.page_link(PAGES["model"], label="See how the model did on past seasons", icon=":material/arrow_forward:")
         return
     seasons = sorted(pd.to_datetime(g.date).dt.year.unique(), reverse=True)
     season = st.segmented_control("Season", seasons, default=seasons[0], key="h_season") or seasons[0]
@@ -2048,8 +2096,9 @@ def page_history():
     a, b, c, d = st.columns(4)
     a.metric("Games graded", len(g))
     b.metric("Winner picked", f"{((g.p_home > .5) == (g.home_win == 1)).mean():.0%}")
-    c.metric("Win Brier", f"{((g.p_home - g.home_win) ** 2).mean():.3f}", help="Lower is better; a coin flip scores 0.250")
-    d.metric("Total MAE", f"{(g.proj_total - g.total).abs().mean():.2f}")
+    c.metric("Win-prob score", f"{((g.p_home - g.home_win) ** 2).mean():.3f}",
+             help="Brier score: 0 = perfect, 0.250 = coin flip. Lower is better.")
+    d.metric("Avg miss on total", f"{(g.proj_total - g.total).abs().mean():.1f} goals")
     t1, t2, t3 = st.tabs(["Games", "Player props", "Calibration"], key="hist_tab", on_change="rerun")
     with t1:
         if t1.open:
@@ -2058,7 +2107,8 @@ def page_history():
                 "Proj": g.proj_away.round(1).astype(str) + " – " + g.proj_home.round(1).astype(str),
                 "Final": g.away_score.astype(int).astype(str) + " – " + g.home_score.astype(int).astype(str),
                 "Home win %": (g.p_home * 100).round(), "Proj total": g.proj_total, "Total": g.total,
-                "Lineups": g.home_source}).sort_values("Date", ascending=False), hide_index=True, width="stretch",
+                "Lineups": g.home_source.map(lambda x: LINEUP_SOURCE.get(x, x))}).sort_values("Date", ascending=False),
+                hide_index=True, width="stretch",
                 column_config={"Home win %": st.column_config.ProgressColumn(format="%d%%", min_value=0, max_value=100),
                                "Proj total": st.column_config.NumberColumn(format="%.1f")})
     with t2:
@@ -2067,13 +2117,16 @@ def page_history():
                 st.info("No player results yet.")
             else:
                 s = p.groupby("stat").apply(lambda x: pd.Series({
-                    "Rows": len(x), "MAE": (x["mean"] - x.actual).abs().mean(), "Bias": (x["mean"] - x.actual).mean(),
-                    "Over hit": x.over.mean(), "Model over": x.p_over.mean()}), include_groups=False).reset_index()
+                    "Props graded": len(x), "Avg miss": (x["mean"] - x.actual).abs().mean(),
+                    "Bias": (x["mean"] - x.actual).mean(), "Over hit": x.over.mean() * 100,
+                    "Model over": x.p_over.mean() * 100}), include_groups=False).reset_index()
                 s["stat"] = s.stat.map(LONG)
-                st.dataframe(s, hide_index=True, width="stretch", column_config={
-                    c: st.column_config.NumberColumn(format="%.3f") for c in ("MAE", "Bias", "Over hit", "Model over")})
-                st.caption("Bias = projected − actual. Over hit vs Model over: how often the balanced line went over, "
-                           "against how often the model said it would.")
+                st.dataframe(s.rename(columns={"stat": "Stat"}), hide_index=True, width="stretch", column_config={
+                    "Avg miss": st.column_config.NumberColumn(format="%.2f", help="Average absolute miss"),
+                    "Bias": st.column_config.NumberColumn(format="%+.2f", help="Projected − actual; + = too high"),
+                    "Over hit": st.column_config.NumberColumn(format="%.0f%%", help="How often the balanced line went over"),
+                    "Model over": st.column_config.NumberColumn(format="%.0f%%", help="How often the model said it would")})
+                st.caption("Well calibrated = Over hit close to Model over.")
     with t3:
         if t3.open:
             if p.empty:
@@ -2097,6 +2150,25 @@ def page_history():
 def page_model():
     ui.header("How it works", kicker="Research", sub="What the model does, and how it scored on six seasons of games it hadn't seen")
     st.markdown("""
+- **Every game is simulated 10,000 times** from the players who dress, so each score, prop and line comes from the
+  same simulated games and adds up.
+- **Fair odds** are the prices with no bookmaker margin: 50% = +100, 60% = -150, 25% = +300.
+- **No betting odds are used.** Projections come from PLL game data only: who played, how they played, and how
+  much (players with few games are pulled toward their position's average).
+- **You can change the inputs**: who dresses, the starting goalie, player ratings and team strength on Lineups;
+  rosters and depth charts for the season on Season overrides.
+""")
+    with st.expander("Glossary"):
+        st.markdown("""
+- **Balanced line**: the half-point line closest to a 50/50 over / under.
+- **k+**: the chance of k or more (2+ points = the over on 1.5).
+- **Fair price**: the American odds equal to the model's probability, with no margin.
+- **Override**: a change you save (lineup, rating, team strength) that every page then uses.
+- **Value (PAR)**: goals of margin per game a player adds above a replacement-level player.
+- **BOSS file**: a JSON export of one game's prices for the BOSS Tool.
+""")
+    with st.expander("Technical detail"):
+        st.markdown("""
 **Game.** The margin is a home edge plus a ridge on each team's recent shot share. The total is the league's
 rolling scoring level adjusted by both teams' recent offence and defence, blended 75/25 with the sum of the
 dressed players' projections. Playoff games run slightly lower (shrunk toward 1 with a 40-game prior).
@@ -2112,7 +2184,7 @@ Players' stats are simulated inside each game simulation, so player totals add u
 wins = the game's draw count (which follows the simulated score) × the specialist's share × his log5 win rate
 against the opponent's dressed specialist.
 
-**Your inputs.** Lineups (who dresses, the starting goalie) and offence / defence levers on Lineups feed
+**Your inputs.** Lineups (who dresses, the starting goalie), player ratings and team overrides feed
 straight into every page and the BOSS export. No odds are used anywhere in the model.
 """)
     if BACKTEST.exists():
@@ -2120,16 +2192,20 @@ straight into every page and the BOSS export. No odds are used anywhere in the m
         st.markdown("#### Walk-forward backtest, 2020–2026")
         st.caption("Every game projected with only the games before it. Baseline = league / position averages "
                    "(game) or the player's own season-to-date average (players).")
-        g = b[b.stat == "game"][["metric", "model", "baseline"]]
-        st.dataframe(g, hide_index=True, width="stretch",
-                     column_config={c: st.column_config.NumberColumn(format="%.3f") for c in ("model", "baseline")})
+        g = b[b.stat == "game"][["metric", "model", "baseline"]].copy()
+        hi = g.metric.str.contains("accuracy", case=False)
+        g["Better"] = np.where(np.where(hi, g.model > g.baseline, g.model < g.baseline), "✓", "")
+        st.dataframe(g.rename(columns={"metric": "Measure", "model": "Model", "baseline": "Baseline"}),
+                     hide_index=True, width="stretch",
+                     column_config={c: st.column_config.NumberColumn(format="%.3f") for c in ("Model", "Baseline")})
         pm = b[(b.stat != "game") & b.metric.isin(["MAE", "main-line Brier"])]
         pm = pm.pivot(index="stat", columns="metric", values=["model", "baseline"])
         pm.columns = [f"{m} ({w})" for w, m in pm.columns]
         pm.index = pm.index.map(lambda s: LONG.get(s, s))
         st.dataframe(pm.reset_index().rename(columns={"stat": "Stat"}), hide_index=True, width="stretch",
                      column_config={c: st.column_config.NumberColumn(format="%.3f") for c in pm.columns})
-        st.caption("Full write-up: research/RESULTS.md, research/CALIBRATION.md and research/SEGMENTS.md in the repo.")
+        st.caption("Lower is better for every measure except accuracy. Full write-up: "
+                   "[research notes on GitHub](https://github.com/ajpayzant/PLL-Platform/tree/main/research).")
 
 
 # ---------------------------------------------------------------- navigation
@@ -2148,6 +2224,8 @@ SECTIONS = {
     "Research": [("history", page_history, "History", ":material/history:"),
                  ("model", page_model, "How it works", ":material/info:")],
 }
+# The default page (Slate) lives at the app root; Streamlit ignores its url_path, so links should point at the
+# root, not /slate. (A hidden redirect page was tried: switch_page on every rerun swallowed form submissions.)
 PAGES = {k: st.Page(f, title=t, icon=ic, url_path=k, default=_start == k)
          for items in SECTIONS.values() for k, f, t, ic in items}
 st.navigation({sec: [PAGES[k] for k, *_ in items] for sec, items in SECTIONS.items()}, expanded=True).run()

@@ -86,7 +86,7 @@ def _driver(r) -> str:
         bits.append(f"shooting {r.sh_r:.0%} (usually {r.sh_b:.0%})")
     if abs(r.r_assists - r.b_assists) >= 1.0:
         bits.append(f"{'more' if r.r_assists > r.b_assists else 'fewer'} assists ({r.r_assists:.1f} vs {r.b_assists:.1f})")
-    return "; ".join(bits) or "spread across the box score"
+    return "; ".join(bits) or "no single cause"
 
 
 def _run(v: np.ndarray) -> int:

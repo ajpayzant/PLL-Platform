@@ -24,7 +24,7 @@ CSS = """
   --green-bg:#14301f; --green-ink:#7fd39a; --green-line:#24503a; --amber-bg:#36290f; --amber-ink:#f0c46f; --amber-line:#5a4520;
   --tint:rgba(90,159,240,.18); --tint2:rgba(90,159,240,.14); --cell:#242830;}
 
-.block-container {padding-top: 4.6rem; padding-bottom: 3rem; padding-left: 2.2rem; padding-right: 2.2rem; max-width: 1640px;}
+.block-container {padding-top: 3.4rem; padding-bottom: 3rem; padding-left: 2.2rem; padding-right: 2.2rem; max-width: 1640px;}
 h1 {font-size: 1.85rem !important; font-weight: 700 !important; letter-spacing: -0.01em; margin-bottom: 0 !important;}
 h2 {font-size: 1.25rem !important; font-weight: 650 !important;}
 h3 {font-size: 1.05rem !important; font-weight: 650 !important;}
