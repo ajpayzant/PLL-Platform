@@ -43,14 +43,14 @@ PLL_DATA_SYNC=0 streamlit run projections_app.py   # keep the local build; don't
 `pll/model.py`, fitted on every game before the projection date (walk-forward):
 
 - **Game**: margin = home edge + ridge on recent shot share; total = rolling league level adjusted for
-  both teams' offence and defence, blended 75/25 with the dressed players' projections; playoff total
+  both teams' offence and defence, blended 75/25 with the active players' projections; playoff total
   multiplier shrunk toward 1. Scores come from a correlated simulation (ties go to overtime).
 - **Players**: recency-weighted rates shrunk toward position averages by games played (sample size is
   the only shrinkage), adjusted for opponent-allowed at the position and game context, plus a decline
   after age 30, recent shot volume for shots and SOG, and a fitted debut prior for new players.
   Player stats are drawn inside each game simulation, so they add up to the team's score.
 - **Specialists**: saves from save rate × opponent SOG; faceoff wins from the simulated game's draw
-  count × share × log5 against the opponent's dressed specialist.
+  count × share × log5 against the opponent's active specialist.
 - No odds are used anywhere.
 
 Accuracy on 2020–2026 games the model had not seen (`research/RESULTS.md`, `research/CALIBRATION.md`):
@@ -63,11 +63,12 @@ turnovers and 2-point goals, which are within 0.006 of it.
 - **Slate**: every game on a date (game cards, all players, goalies and faceoffs; a Faceoffs view
   with win %, projected FOW and balanced lines).
 - **Game**: one game in depth; alternate lines; projected vs actual once final; **BOSS export**;
-  an Edit lineup tab with the same team / player overrides as Lineups.
+  an Edit lineup tab with the same roster and numbers editor as Lineups.
 - **Props**: one stat across the slate with balanced line, true over / under odds and every oX.5 line.
-- **Lineups**: who dresses, the starting goalie; team overrides (offence, defence, margin, pace,
-  faceoff win %, save %) and player overrides (overall, scoring, shots, GB & CT, FO / saves). A saved
-  lineup drives every page and the BOSS file. Default lineup = the PLL gameday roster when published,
+- **Lineups**: one team at a time: who is active and at which position, the starting goalie, and real
+  per-game numbers (goals, assists, shots, GB, CT for players; goals scored, faceoff win %, save % for
+  the team), shown beside the model's numbers and each player's last 10 games. Goals and assists are
+  shared, so teammates you don't set absorb the difference. A saved lineup drives every page and the BOSS file. Default lineup = the PLL gameday roster when published,
   otherwise the team's last game minus players listed Out / IR or no longer on the team (the official
   current roster decides who is on a team; anyone else is a free agent).
 - **Trends**: hot & cold, streaks (only runs that are rare at the player's usual rate, at lines from

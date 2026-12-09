@@ -77,42 +77,53 @@ def projections() -> None:
     def home_score(at):
         return float([m.value for m in at.metric if m.label == "Score"][1])
     base = home_score(run("projections_app.py", "game", **cm))
-    at = run("projections_app.py", "lineups", **cm)
-    off = [n for n in at.select_slider if n.label == "Offence"][1]       # home team's ratings form
-    off.set_value(1.15)
-    [b for b in at.button if b.label == "Apply team overrides"][1].click()
+    side = {f"lu_side_custom-{d}": "WAT"}                                 # edit the home team
+    at = run("projections_app.py", "lineups", **cm, **side)
+    check("lineups (home team)", at, need_tables=False)
+    goals = [n for n in at.number_input if n.label == "Goals scored"][0]
+    target = round(base + 2.0, 1)
+    goals.set_value(target)
+    [b for b in at.button if b.label == "Save team numbers"][0].click()
     at.run()
     check("lineups after save", at, need_tables=False)
     from pll import store
     saved = store.load().get(f"custom-{d}|WAT") or {}
     up = home_score(run("projections_app.py", "game", **cm))
-    at = run("projections_app.py", "lineups", **cm)
-    [b for b in at.button if b.label == "Reset all overrides" and "WAT" in str(b.key)][0].click()
+    at = run("projections_app.py", "lineups", **cm, **side)
+    [b for b in at.button if b.label == "Reset to the model" and "WAT" in str(b.key)][0].click()
     at.run()
     back = home_score(run("projections_app.py", "game", **cm))
-    ok = up > base * 1.08 and abs(back - base) < 0.3 and saved.get("off") == 1.15 and len(saved.get("players", [])) >= 17
-    print(f"  {'ok  ' if ok else 'FAIL'} lineup override: home {base:.1f} -> {up:.1f} with offence x1.15 "
-          f"({len(saved.get('players', []))} dressed) -> {back:.1f} after reset")
+    ok = abs(up - target) < 0.6 and abs(back - base) < 0.3 and saved.get("team", {}).get("score") == target \
+        and len(saved.get("players", [])) >= 17
+    print(f"  {'ok  ' if ok else 'FAIL'} lineup override: home {base:.1f} -> {up:.1f} with goals scored {target} "
+          f"({len(saved.get('players', []))} active) -> {back:.1f} after reset")
     if not ok:
         fails.append("lineup override")
-    # per-player tweak (Adj %): same save -> project path the editor uses
+    # per-player numbers: a goals target holds, teammates absorb it, the team score is unchanged
     from pll import live as L
     from pll import model as M
     m = M.PLLModel(n_sims=2000).fit(d)
     h, a = L.default_lineup(m, None, "WAT"), L.default_lineup(m, None, "OUT")
     gp0 = L.project(m, h, a, d)
     star = max((p for p in gp0.players if p.team_id == "WAT" and "points" in p.mean), key=lambda p: p.mean["points"])
-    h.adj = {star.player_id: 0.8}
+    g_set = round(star.mean["goals"] + 1.0, 2)
+    h.sets = {star.player_id: {"goals": g_set, "ground_balls": 4.0}}
     L.save_lineup(None, d, h)
     h2 = L.lineup(m, None, "WAT", d)
     gp1 = L.project(m, h2, a, d)
-    s0 = star.mean["points"]
-    s1 = next(p for p in gp1.players if p.player_id == star.player_id).mean["points"]
-    ok = h2.adj == {star.player_id: 0.8} and s1 < s0 * 0.9 and abs(gp1.home_scores - gp0.home_scores) < 1e-9
-    print(f"  {'ok  ' if ok else 'FAIL'} player tweak: {star.name} points {s0:.2f} -> {s1:.2f} at 80%, "
-          f"team score unchanged {gp0.home_scores:.2f} -> {gp1.home_scores:.2f}")
+    s0 = star.mean["goals"]
+    p1 = next(p for p in gp1.players if p.player_id == star.player_id)
+    s1 = p1.mean["goals"]
+    mates0 = sum(p.mean["goals"] for p in gp0.players if p.team_id == "WAT" and p.player_id != star.player_id
+                 and "goals" in p.mean)
+    mates1 = sum(p.mean["goals"] for p in gp1.players if p.team_id == "WAT" and p.player_id != star.player_id
+                 and "goals" in p.mean)
+    ok = h2.sets == {star.player_id: {"goals": g_set, "ground_balls": 4.0}} and abs(s1 - g_set) < 1e-6 \
+        and abs(p1.mean["ground_balls"] - 4.0) < 1e-6 and mates1 < mates0 and abs(gp1.home_scores - gp0.home_scores) < 1e-6
+    print(f"  {'ok  ' if ok else 'FAIL'} player numbers: {star.name} goals {s0:.2f} -> {s1:.2f} (set {g_set}), "
+          f"teammates {mates0:.2f} -> {mates1:.2f}, team score {gp0.home_scores:.2f} -> {gp1.home_scores:.2f}")
     if not ok:
-        fails.append("player tweak")
+        fails.append("player numbers")
     L.clear_lineup(None, d, "WAT")
     # season overrides: save one, the page shows it and moves the team, clear it from the page
     from pll import season as S
@@ -148,7 +159,7 @@ def projections() -> None:
     o2 = S.load_overrides(yr)
     ok = o1.get("positions") == {mid: "A"} and len(o1.get("depth", {}).get("WAT", [])) >= 17 and o2 == {}
     print(f"  {'ok  ' if ok else 'FAIL'} teams depth chart: M->A kept on save "
-          f"({len(o1.get('depth', {}).get('WAT', []))} dressed), cleared on reset")
+          f"({len(o1.get('depth', {}).get('WAT', []))} active), cleared on reset")
     if not ok:
         fails.append("teams depth chart")
     S.save_overrides(yr, {})

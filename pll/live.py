@@ -100,7 +100,8 @@ class Lineup:
     source: str = "last game"        # gameday roster | last game | override
     removed: Dict[str, str] = field(default_factory=dict)   # id -> reason, for the UI
     adj: Dict[str, object] = field(default_factory=dict)    # id -> multiplier, or {all, scoring, shots, poss, saves, fo}
-    team: Dict[str, float] = field(default_factory=dict)    # extra team levers: margin (goals), pace, fo, sv
+    team: Dict[str, float] = field(default_factory=dict)    # team: score (goals), fo, sv; legacy margin, pace
+    sets: Dict[str, Dict[str, float]] = field(default_factory=dict)  # id -> {stat: per-game target}
 
 
 def adj_overall(v) -> float:
@@ -175,7 +176,8 @@ def lineup(model: M.PLLModel, game_id: Optional[str], team_id: str, date: str) -
                       float(o.get("off", 1.0)), float(o.get("def", 1.0)), source="override",
                       adj={k: ({a: float(b) for a, b in v.items()} if isinstance(v, dict) else float(v))
                            for k, v in (o.get("adj") or {}).items()},
-                      team={k: float(v) for k, v in (o.get("team") or {}).items()})
+                      team={k: float(v) for k, v in (o.get("team") or {}).items()},
+                      sets={k: {a: float(b) for a, b in v.items()} for k, v in (o.get("sets") or {}).items() if v})
     return default_lineup(model, game_id, team_id)
 
 
@@ -186,7 +188,8 @@ def save_lineup(game_id: Optional[str], date: str, lu: Optional[Lineup]) -> None
     store.put(key_game, lu.team_id, {"date": date, "players": lu.players, "goalie": lu.goalie,
                                      "positions": lu.positions, "off": lu.off, "def": lu.dfn,
                                      "adj": {k: v for k, v in lu.adj.items() if not adj_is_default(v)},
-                                     "team": {k: v for k, v in lu.team.items() if v is not None}})
+                                     "team": {k: v for k, v in lu.team.items() if v is not None},
+                                     "sets": {k: v for k, v in lu.sets.items() if v}})
 
 
 def clear_lineup(game_id: Optional[str], date: str, team_id: str) -> None:
@@ -230,4 +233,5 @@ def project(model: M.PLLModel, home: Lineup, away: Lineup, date: str, playoff: b
     adjust = {home.team_id: {"off": home.off, "def": home.dfn, **home.team},
               away.team_id: {"off": away.off, "def": away.dfn, **away.team}}
     return model.project(home.team_id, away.team_id, date, home.players, away.players, home.goalie, away.goalie,
-                         adjust=adjust, positions=pos, playoff=playoff, player_adj={**home.adj, **away.adj})
+                         adjust=adjust, positions=pos, playoff=playoff, player_adj={**home.adj, **away.adj},
+                         player_set={**home.sets, **away.sets})

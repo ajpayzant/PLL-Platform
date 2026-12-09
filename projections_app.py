@@ -2,7 +2,7 @@
 
     streamlit run projections_app.py
 
-Every game is simulated from the dressed lineups (PLL gameday roster, else the team's last game minus
+Every game is simulated from the active lineups (PLL gameday roster, else the team's last game minus
 Out/IR players, else whatever the user saved on Lineups). Data comes from the `data` release
 (pll/cloud.py); set PLL_DATA_SYNC=0 to use locally built data.
 """
@@ -154,12 +154,12 @@ def lineups(date: str, game_id, home: str, away: str) -> tuple[L.Lineup, L.Lineu
 
 def _lu_key(lu: L.Lineup) -> str:
     return json.dumps([lu.team_id, lu.players, lu.goalie, lu.positions, lu.off, lu.dfn, lu.source,
-                       sorted(lu.adj.items()), sorted(lu.team.items())], sort_keys=True)
+                       sorted(lu.adj.items()), sorted(lu.team.items()), sorted(lu.sets.items())], sort_keys=True)
 
 
 def _lu_from_key(k: str) -> L.Lineup:
-    t, pl, g, pos, off, dfn, src, adj, team = json.loads(k)
-    return L.Lineup(t, pl, g, pos, off, dfn, source=src, adj=dict(adj), team=dict(team))
+    t, pl, g, pos, off, dfn, src, adj, team, sets = json.loads(k)
+    return L.Lineup(t, pl, g, pos, off, dfn, source=src, adj=dict(adj), team=dict(team), sets=dict(sets))
 
 
 def _simulate(date: str, home_key: str, away_key: str, playoff: bool, n_sims: int):
@@ -481,7 +481,7 @@ def page_slate():
     games = schedule()
     games = games[games.date == day]
     ui.header(f"Slate · {pd.Timestamp(day):%A, %B %d}".replace(" 0", " "), kicker=day_kicker(day),
-              sub=f"{len(games)} game{'s' * (len(games) != 1)} · every dressed player, simulated {N_SIMS:,} times",
+              sub=f"{len(games)} game{'s' * (len(games) != 1)} · every active player, simulated {N_SIMS:,} times",
               meta=fresh())
     if games.empty or no_fit(day):
         st.info("No games on this date.")
@@ -634,10 +634,12 @@ def page_game():
             lu = hl if team == home else al
             st.caption(f"Changes for **{L.team_name(team)}** in this game (switch team above). Same as the Lineups "
                        "page; they drive every page and the BOSS file.")
-            team_editor(day, gid, lu, default, players(day), p[p.Team == team], pr["mu_h" if team == home else "mu_a"],
-                        pr["mu_h" if team == home else "mu_a"], tabs=("Team", "Players", "Changes"))
-            with st.expander("How overrides work"):
+            with st.expander("How to change a lineup", icon=":material/help:"):
                 st.markdown(OVERRIDE_HELP)
+            base = _model_base(day, gid, home, away, playoff, hl, al, pr, LINEUP_SIMS)
+            side_mu = "mu_h" if team == home else "mu_a"
+            team_editor(day, gid, lu, default, players(day), p[p.Team == team], pr[side_mu], base[side_mu],
+                        model_proj=base["players"][base["players"].Team == team])
     with tabs[0]:
         if tabs[0].open:
             view = view_picker("game_view")
@@ -645,7 +647,7 @@ def page_game():
                 faceoff_table(p, {home: away, away: home})
             else:
                 show(t, view, height=ui.fit_height(len(t)))
-                st.caption("oX.5 = true probability of the over · hover a column for details · change who dresses on "
+                st.caption("oX.5 = true probability of the over · hover a column for details · change who plays on "
                            "Edit lineup.")
     with tabs[1]:
         if tabs[1].open:
@@ -757,21 +759,19 @@ def page_props():
 
 # ---------------------------------------------------------------- Lineups & overrides
 #
-# One override record per (game, team), saved in the lineup store: who dresses, starting goalie, player
-# overrides (overall % and stat-group %s) and team levers (offence, defence, margin, pace, faceoff %,
-# save %). The Lineups page edits both teams side by side; the Game page has the same Team / Player panels
-# in its Overrides tab. Every form saves once and re-simulates.
+# One override record per (game, team) in the lineup store: who is active and where he plays, the starting
+# goalie, player numbers (per-game targets: goals, assists, shots, ground balls, caused turnovers) and team
+# numbers (goals scored, faceoff win %, save %). Lineups edits one team at a time at full width; the Game
+# page's Edit lineup tab reuses team_editor. Older %-based overrides still load and show under Changes.
 
 ROLE_STAT = {"G": ("saves", "SV"), "FO": ("faceoffs_won", "FOW"), "SSDM": ("ground_balls", "GB"),
              "LSM": ("ground_balls", "GB"), "D": ("ground_balls", "GB")}
 LINEUP_SIMS = 4000          # editing preview; Game / Slate / BOSS use the full count
-RATINGS = {"Model": 100, "Featured (120%)": 120, "Hot (110%)": 110, "Limited (90%)": 90, "Out of form (80%)": 80,
-           "Spot role (60%)": 60}
-RATING_OF = {v: k for k, v in RATINGS.items()}
-OFF_STEPS = [0.85, 0.90, 0.95, 0.97, 1.00, 1.03, 1.05, 1.10, 1.15]
-DEF_STEPS = [1.15, 1.10, 1.05, 1.03, 1.00, 0.97, 0.95, 0.90, 0.85]
-PACE_STEPS = [0.90, 0.95, 1.00, 1.05, 1.10]
-GROUPS = {"scoring": "Scoring %", "shots": "Shots %", "poss": "GB & CT %", "role": "FO / Saves %"}
+SET_COLS = {"Goals": "goals", "Assists": "assists", "Shots": "shots", "GB": "ground_balls", "CT": "caused_turnovers"}
+SET_LAB = {"goals": "goals", "assists": "assists", "shots": "shots", "shots_on_goal": "shots on goal",
+           "ground_balls": "GB", "caused_turnovers": "CT", "turnovers": "TO", "saves": "saves", "fo_pct": "FO win %"}
+INJ_LAB = {"O": "Out", "IR": "IR", "D": "Doubtful", "Q": "Quest."}
+USUAL = {"A": 3, "M": 5, "FO": 1, "SSDM": 3, "LSM": 2, "D": 3, "G": 1}
 
 LINEUP_CSS = """<style>
 .mu{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:18px;border:1px solid var(--line);
@@ -788,11 +788,18 @@ LINEUP_CSS = """<style>
 .mu .wp span{display:block}
 .mu .wpl{display:flex;justify-content:space-between;font-size:.78rem;color:var(--ink2)}
 .mu .tot{font-size:.8rem;color:var(--ink2);margin-top:4px}
-.tm-h{display:flex;align-items:center;justify-content:space-between;margin:4px 0 6px}
-.tm-h .n{font-size:1.1rem;font-weight:700;color:var(--ink)}
+.tm-h{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:6px 0 8px}
+.tm-h .n{font-size:1.25rem;font-weight:750;color:var(--ink)}
+.tm-k{display:flex;gap:10px;flex-wrap:wrap}
+.tm-k div{border:1px solid var(--line);border-radius:10px;padding:5px 12px;background:var(--card);min-width:96px}
+.tm-k .l{font-size:.68rem;text-transform:uppercase;letter-spacing:.05em;color:var(--ink2)}
+.tm-k .v{font-size:1.1rem;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums}
+.tm-k .v small{font-size:.75rem;font-weight:600;color:var(--ink2);margin-left:4px}
 .shape{display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 8px}
-.shape span{font-size:.72rem;border:1px solid var(--line);border-radius:6px;padding:2px 7px;color:var(--ink2);background:var(--surf)}
-.shape span b{color:var(--ink)}
+.shape span{font-size:.74rem;border:1px solid var(--line);border-radius:999px;padding:2px 9px;color:var(--ink2);
+  background:var(--surf);font-variant-numeric:tabular-nums}
+.shape span b{color:var(--ink)} .shape span i{font-style:normal;color:var(--ink2)}
+.shape span.ok{border-color:var(--green-line);background:var(--green-bg);color:var(--green-ink)}
 .shape span.warn{border-color:var(--amber-line);background:var(--amber-bg);color:var(--amber-ink)}
 </style>"""
 
@@ -805,13 +812,16 @@ def _okey(gid, day: str, team: str) -> str:
     return f"lu_{gid or 'custom-' + day}_{team}"
 
 
+LU_FIELDS = ("team_id", "players", "goalie", "positions", "off", "dfn", "adj", "team", "sets")
+
+
 def _save_lu(gid, day: str, lu: L.Lineup, msg: str, **changes):
-    """Save `lu` with fields replaced; clears the override when the result equals the default."""
-    new = L.Lineup(**{**{k: getattr(lu, k) for k in ("team_id", "players", "goalie", "positions", "off", "dfn",
-                                                     "adj", "team")}, **changes, "source": "override"})
+    """Save `lu` with fields replaced (always as an override)."""
+    new = L.Lineup(**{**{k: getattr(lu, k) for k in LU_FIELDS}, **changes, "source": "override"})
     new.adj = {k: v for k, v in new.adj.items() if not L.adj_is_default(v)}
     neutral = {"margin": 0.0, "pace": 1.0}
     new.team = {k: float(v) for k, v in new.team.items() if v is not None and v != neutral.get(k)}
+    new.sets = {k: v for k, v in new.sets.items() if v and k in new.players}
     L.save_lineup(gid, day, new)
     for k in _pkeys(_okey(gid, day, lu.team_id)):
         del st.session_state[k]
@@ -831,35 +841,59 @@ def _role(pos: str) -> tuple[str, str]:
     return ROLE_STAT.get(pos, ("points", "PTS"))
 
 
-def _lineup_table(lu: L.Lineup, tbl: pd.DataFrame, proj: pd.DataFrame) -> pd.DataFrame:
+@st.cache_data(max_entries=4, show_spinner=False)
+def _recent(day: str, mtime: float) -> pd.DataFrame:
+    """Each player's per-game averages over his last 10 PLL games before `day`."""
+    h = _hist(day, mtime)
+    h = h[h.groupby("player_id").cumcount(ascending=False) < 10]
+    cols = [c for c in ("points", "goals", "assists", "shots", "ground_balls", "caused_turnovers", "saves",
+                        "faceoffs_won") if c in h]
+    out = h.groupby("player_id")[cols].mean()
+    out["gp"] = h.groupby("player_id").size()
+    return out
+
+
+def _summary(vals, pos: str) -> str:
+    """Role-aware one-liner of per-game numbers: attack/midfield scoring, poles GB/CT, FO, goalie."""
+    if vals is None:
+        return "—"
+    keys = {"G": [("saves", "SV")], "FO": [("faceoffs_won", "FOW"), ("ground_balls", "GB")]}.get(pos) or (
+        [("ground_balls", "GB"), ("caused_turnovers", "CT"), ("points", "PTS")] if pos in ("SSDM", "LSM", "D")
+        else [("goals", "G"), ("assists", "A"), ("shots", "S")])
+    out = [f"{float(vals[k]):.1f} {lab}" for k, lab in keys if k in vals and pd.notna(vals[k])]
+    return " · ".join(out) or "—"
+
+
+def _lineup_table(lu: L.Lineup, tbl: pd.DataFrame, proj: pd.DataFrame, model_proj: pd.DataFrame | None,
+                  recent: pd.DataFrame | None) -> pd.DataFrame:
     pj = proj.set_index("player_id") if len(proj) else pd.DataFrame()
-    team_pts = float(pj.points.sum()) if "points" in pj else 0.0
+    mp = model_proj.set_index("player_id") if model_proj is not None and len(model_proj) else pd.DataFrame()
     rows = []
     for pid in lu.players:
         r = tbl.loc[pid] if pid in tbl.index else None
         pos = lu.positions.get(pid) or (r.pos if r is not None else "M")
-        role_s, role_lab = _role(pos)
         q = pj.loc[pid] if pid in pj.index else None
 
         def val(s):
-            return float(q[s]) if q is not None and s in q and pd.notna(q[s]) else np.nan
-        v = lu.adj.get(pid, 1.0)
-        adj = int(round(L.adj_overall(v) * 100))
+            return float(q[s]) if q is not None and s in q and pd.notna(q[s]) and pos != "G" else np.nan
         inj = (r.injury if r is not None else "") or ""
-        pv = val(role_s)
-        rows.append({"Dress": True, "Pos": pos, "Player": r["name"] if r is not None else pid,
-                     "Inj": {"O": "Out", "IR": "IR", "D": "Doubtful", "Q": "Quest."}.get(inj, inj),
-                     "_proj": pv, "Proj": f"{pv:.2f} {role_lab}" if pd.notna(pv) else ("backup" if pos == "G" else "—"),
-                     "Share": 100 * val("points") / team_pts if team_pts and pos != "G" else np.nan,
-                     "Rating": RATING_OF.get(adj, f"Custom ({adj}%)") +
-                     (" ✱" if isinstance(v, dict) and len(v) > (1 if "all" in v else 0) else ""),
-                     "Custom %": adj,
-                     "player_id": pid})
+        row = {"Active": True, "Pos": pos, "Player": r["name"] if r is not None else pid, "Inj": INJ_LAB.get(inj, inj)}
+        for lab, s in SET_COLS.items():
+            row[lab] = round(val(s), 2) if pd.notna(val(s)) else np.nan
+        row["PTS"] = val("points")
+        row["Model"] = _summary(mp.loc[pid] if pid in mp.index else None, pos)
+        rc = recent.loc[pid] if recent is not None and pid in recent.index else None
+        row["Last 10"] = (_summary(rc, pos) + (f" ({int(rc.gp)} gp)" if rc is not None and rc.gp < 10 else "")) \
+            if rc is not None else "no PLL games"
+        row["Yours"] = "✎" if lu.sets.get(pid) else ""
+        row["_k"] = val(_role(pos)[0]) if pos != "G" else 0
+        row["player_id"] = pid
+        rows.append(row)
     t = pd.DataFrame(rows)
     if t.empty:
         return t
     t["_o"] = t.Pos.map(POS_ORDER).fillna(9)
-    return t.sort_values(["_o", "_proj"], ascending=[True, False]).drop(columns=["_o", "_proj"]).reset_index(drop=True)
+    return t.sort_values(["_o", "_k"], ascending=[True, False]).drop(columns=["_o", "_k"]).reset_index(drop=True)
 
 
 def _checks(t: pd.DataFrame) -> list[tuple[str, str]]:
@@ -867,11 +901,11 @@ def _checks(t: pd.DataFrame) -> list[tuple[str, str]]:
     n = len(t)
     pos = t.Pos.value_counts()
     if not 17 <= n <= 21:
-        out.append(("amber", f"{n} dressed (PLL game-day rosters are 19)"))
+        out.append(("amber", f"{n} active (PLL gameday rosters have 19)"))
     if pos.get("G", 0) == 0:
-        out.append(("amber", "no goalie dressed"))
+        out.append(("amber", "no goalie active"))
     if pos.get("FO", 0) == 0:
-        out.append(("amber", "no faceoff specialist: draws go to the best available player"))
+        out.append(("amber", "no faceoff specialist active: draws go to the best available player"))
     hurt = t[t.Inj.isin(["Out", "IR", "Doubtful"])]
     if len(hurt):
         out.append(("amber", "listed Out / IR: " + ", ".join(hurt.Player)))
@@ -880,10 +914,9 @@ def _checks(t: pd.DataFrame) -> list[tuple[str, str]]:
 
 def _shape_html(t: pd.DataFrame) -> str:
     counts = t.Pos.value_counts() if len(t) else pd.Series(dtype=int)
-    usual = {"A": 3, "M": 5, "FO": 1, "SSDM": 3, "LSM": 2, "D": 3, "G": 1}
-    chips = "".join(f"<span class='{'warn' if (p in ('G', 'FO') and counts.get(p, 0) == 0) else ''}'>{p} "
-                    f"<b>{counts.get(p, 0)}</b></span>" for p in usual)
-    return f"<div class='shape'>{chips}<span>Total <b>{len(t)}</b></span></div>"
+    chips = "".join(f"<span class='{'ok' if counts.get(p, 0) == w else 'warn'}'>{p} <b>{counts.get(p, 0)}</b>"
+                    f"<i>/{w}</i></span>" for p, w in USUAL.items())
+    return f"<div class='shape'>{chips}<span>Active <b>{len(t)}</b><i>/19</i></span></div>"
 
 
 def matchup_card(pr: dict, base: dict, hl: L.Lineup, al: L.Lineup) -> str:
@@ -894,8 +927,8 @@ def matchup_card(pr: dict, base: dict, hl: L.Lineup, al: L.Lineup) -> str:
     def delta(v, b):
         d = v - b
         if not changed or abs(d) < 0.05:
-            return "" if not changed else "<span class='dl eq'>no change</span>"
-        return f"<span class='dl {'up' if d > 0 else 'dn'}'>{d:+.1f} vs default</span>"
+            return "" if not changed else "<span class='dl eq'>same as the model</span>"
+        return f"<span class='dl {'up' if d > 0 else 'dn'}'>{d:+.1f} vs the model</span>"
 
     src = LINEUP_SOURCE
     dwp = (ph - mb["p_home"]) * 100
@@ -913,42 +946,52 @@ def matchup_card(pr: dict, base: dict, hl: L.Lineup, al: L.Lineup) -> str:
             f"{delta(pr['mu_h'], base['mu_h'])}</div></div>")
 
 
-def team_header(team: str, lu: L.Lineup, t: pd.DataFrame, score: float, base_score: float):
+def team_header(team: str, lu: L.Lineup, t: pd.DataFrame, score: float, base_score: float, proj: pd.DataFrame):
     d = score - base_score
-    badge = ui.pill("Overrides saved", "amber") if lu.source == "override" else ui.pill("Default lineup", "grey")
-    st.html(ui.CSS + LINEUP_CSS + f"<div class='tm-h'><span class='n'>{esc(L.team_name(team))}</span>"
-            f"<span>{badge}<b style='font-size:1.05rem'>{score:.1f}</b> "
-            f"<span style='color:var(--ink2);font-size:.8rem'>{'(%+.1f)' % d if abs(d) >= 0.05 else ''}</span></span></div>"
+    badge = ui.pill("Your changes saved", "amber") if lu.source == "override" else ui.pill("Model lineup", "grey")
+    fo = proj[proj.Pos == "FO"] if len(proj) else proj
+    fo_txt = f"{float(fo.fo_pct.iloc[0]):.0%}" if len(fo) and "fo_pct" in fo and pd.notna(fo.fo_pct.iloc[0]) else "—"
+    g = proj[proj.Pos == "G"] if len(proj) else proj
+    sv_txt = f"{float(g.saves.iloc[0]):.1f}" if len(g) and "saves" in g and pd.notna(g.saves.iloc[0]) else "—"
+    dtxt = f"<small>{d:+.1f} vs model</small>" if abs(d) >= 0.05 else "<small>model</small>"
+    st.html(ui.CSS + LINEUP_CSS + f"<div class='tm-h'><span class='n'>{esc(L.team_name(team))} {badge}</span>"
+            f"<div class='tm-k'><div><div class='l'>Goals scored</div><div class='v'>{score:.1f}{dtxt}</div></div>"
+            f"<div><div class='l'>Faceoff win</div><div class='v'>{fo_txt}</div></div>"
+            f"<div><div class='l'>Goalie saves</div><div class='v'>{sv_txt}</div></div></div></div>"
             + _shape_html(t))
     for kind, m_ in _checks(t) if len(t) else []:
         st.markdown(ui.pill("Check", kind) + esc(m_), unsafe_allow_html=True)
 
 
-def lineup_panel(day: str, gid, lu: L.Lineup, tbl: pd.DataFrame, t: pd.DataFrame):
-    """Who dresses + the quick overall rating, add players, scratch injured, reset."""
+def roster_panel(day: str, gid, lu: L.Lineup, tbl: pd.DataFrame, t: pd.DataFrame):
+    """Who is active, where he plays, and his numbers per game. Typing a number makes it his target."""
     team, key = lu.team_id, _okey(gid, day, lu.team_id)
+    num = dict(min_value=0.0, max_value=30.0, step=0.1, format="%.2f", width=66)
     with st.form(key=f"{key}_form", border=False):
         edited = st.data_editor(
             t, key=f"{key}_table", hide_index=True, width="stretch", height=ui.fit_height(len(t)),
-            disabled=["Player", "Inj", "Proj", "Share"],
-            column_order=["Dress", "Pos", "Player"] + ([] if len(t) and t.Inj.eq("").all() else ["Inj"])
-            + ["Proj", "Share", "Rating"],
+            disabled=["Player", "Inj", "PTS", "Model", "Last 10", "Yours"],
+            column_order=["Active", "Pos", "Player"] + ([] if len(t) and t.Inj.eq("").all() else ["Inj"])
+            + list(SET_COLS) + ["PTS", "Yours", "Model", "Last 10"],
             column_config={
-                "Dress": st.column_config.CheckboxColumn("✓", width=36, help="Untick to scratch"),
+                "Active": st.column_config.CheckboxColumn("✓", width=36, help="Untick to make him inactive tonight"),
                 "Pos": st.column_config.SelectboxColumn(
                     "Pos", options=list(POS_ORDER), required=True, width=70,
-                    help="Change where he plays tonight (M → A, M ↔ SSDM, LSM ↔ D...). " + POS_HELP),
-                "Player": st.column_config.TextColumn("Player", width=125),
-                "Inj": st.column_config.TextColumn("Inj", width=52, help="Current-roster injury status"),
-                "Proj": st.column_config.TextColumn("Proj", width=78,
-                                                    help="Role stat: points (A/M), FOW, GB (D, LSM, SSDM), saves"),
-                "Share": st.column_config.ProgressColumn("Pts share", format="%.0f%%", min_value=0, max_value=25,
-                                                         width=82, help="Share of the team's projected points"),
-                "Rating": st.column_config.SelectboxColumn(
-                    "Rating", options=list(RATINGS) + (sorted(set(t.Rating) - set(RATINGS)) if len(t) else []),
-                    width=130, required=True,
-                    help="% of the model's projection (100 = model). Scoring is shared with teammates, so 120 "
-                         "nets about +15%. Any % or stat-by-stat: Players tab (✱ = has stat-group changes)."),
+                    help="Where he plays tonight (M → A, M ↔ SSDM, LSM ↔ D...). " + POS_HELP),
+                "Player": st.column_config.TextColumn("Player", width=130),
+                "Inj": st.column_config.TextColumn("Inj", width=56, help="Current-roster injury status"),
+                "Goals": st.column_config.NumberColumn("Goals", help="Goals per game. Type a number to set it.", **num),
+                "Assists": st.column_config.NumberColumn("Assists", help="Assists per game", **num),
+                "Shots": st.column_config.NumberColumn("Shots", help="Shots per game (on goal follow)", **num),
+                "GB": st.column_config.NumberColumn("GB", help="Ground balls per game", **num),
+                "CT": st.column_config.NumberColumn("CT", help="Caused turnovers per game", **num),
+                "PTS": st.column_config.NumberColumn("PTS", format="%.2f", width=56,
+                                                     help="Points = goals + 2pt goals + assists (follows the others)"),
+                "Yours": st.column_config.TextColumn("", width=28, help="✎ = your numbers are set for him"),
+                "Model": st.column_config.TextColumn("Model", width=150, help="The model's own numbers, before "
+                                                                              "your changes"),
+                "Last 10": st.column_config.TextColumn("Last 10", width=150, help="His averages over his last 10 "
+                                                                                  "PLL games"),
                 "player_id": None})
         cur = set(t.player_id) if len(t) else set()
         own = tbl[(tbl.current_team == team) & ~tbl.index.isin(cur)].sort_values(["pos", "name"])
@@ -960,82 +1003,74 @@ def lineup_panel(day: str, gid, lu: L.Lineup, tbl: pd.DataFrame, t: pd.DataFrame
                + (f" · {tbl.at[i, 'injury']}" if tbl.at[i, "injury"] else "") for i in opts}
         add = st.multiselect("Add players", opts, format_func=lab.get, key=f"{key}_add",
                              placeholder=f"Search: {L.team_name(team)} roster first, then the league")
-        saved = st.form_submit_button("Save lineup", type="primary", width="stretch")
+        saved = st.form_submit_button("Save roster & numbers", type="primary", width="stretch", icon=":material/save:")
+    st.caption("Type any number to set it for that player tonight; leave the rest alone. The team still scores its "
+               "projected goals, so if you give one player more goals and assists, the teammates you didn't set "
+               "share fewer. To change the team's goals, use **Team numbers**.")
     hurt = t[t.Inj.isin(["Out", "IR", "Doubtful"])] if len(t) else t
-    scratch = reset = False
+    bench = reset = False
     if len(hurt) or lu.source == "override":
         b1, b2 = st.columns(2)
         if len(hurt):
-            scratch = b1.button(f"Scratch injured ({len(hurt)})", key=f"{key}_scr", width="stretch",
+            bench = b1.button(f"Make injured inactive ({len(hurt)})", key=f"{key}_scr", width="stretch",
                                 icon=":material/personal_injury:")
         if lu.source == "override":
-            reset = b2.button("Reset all overrides", key=f"{key}_reset", width="stretch",
-                              icon=":material/restart_alt:")
+            reset = b2.button("Reset to the model", key=f"{key}_reset", width="stretch", icon=":material/restart_alt:")
     if saved:
-        keep = edited[edited.Dress] if len(edited) else edited
+        keep = edited[edited.Active] if len(edited) else edited
         ids = list(keep.player_id) + [p for p in add if p not in set(keep.player_id)]
-        adj = {}
-        for _, r in keep.iterrows():
-            # presets by name; "Custom (x%)" or anything with ✱ keeps his current overall %
-            pct = RATINGS.get(str(r.Rating).removesuffix(" ✱"), r["Custom %"] if pd.notna(r["Custom %"]) else 100)
-            old = lu.adj.get(r.player_id)
-            if isinstance(old, dict):
-                adj[r.player_id] = {**old, "all": float(pct) / 100}
-            elif pct != 100:
-                adj[r.player_id] = float(pct) / 100
-        # positions: keep only real changes, never goalie <-> skater
-        pos = {p: v for p, v in lu.positions.items() if p not in set(edited.player_id)}
+        orig = t.set_index("player_id") if len(t) else pd.DataFrame()
+        pos = {p: v for p, v in lu.positions.items() if p not in cur}
+        sets = {p: dict(v) for p, v in lu.sets.items()}
         for _, r in keep.iterrows():
             nat = tbl.pos.get(r.player_id, r.Pos)
             if r.Pos != nat and (r.Pos == "G") == (nat == "G"):
                 pos[r.player_id] = r.Pos
-        _save_lu(gid, day, lu, f"Saved {team} lineup", players=ids, adj=adj,
-                 positions={p: v for p, v in pos.items() if p in ids})
-    if scratch:
-        _save_lu(gid, day, lu, f"Scratched {len(hurt)} injured from {team}",
+            elif r.player_id in pos:
+                pos.pop(r.player_id)
+            for lab_, s in SET_COLS.items():
+                v, o = r[lab_], orig.at[r.player_id, lab_] if r.player_id in orig.index else np.nan
+                if pd.notna(v) and (pd.isna(o) or abs(float(v) - float(o)) > 0.004):
+                    sets.setdefault(r.player_id, {})[s] = round(float(v), 2)
+        _save_lu(gid, day, lu, f"Saved {L.team_name(team)}", players=ids,
+                 positions={p: v for p, v in pos.items() if p in ids}, sets=sets)
+    if bench:
+        _save_lu(gid, day, lu, f"{len(hurt)} injured players inactive for {team}",
                  players=[p for p in lu.players if p not in set(hurt.player_id)])
     if reset:
-        _reset_lu(gid, day, team, f"{team} back to the default lineup")
+        _reset_lu(gid, day, team, f"{team} back to the model")
 
 
-def team_overrides(day: str, gid, lu: L.Lineup, tbl: pd.DataFrame, t: pd.DataFrame, proj: pd.DataFrame,
-                   score: float):
-    """Team levers + starting goalie."""
+def team_numbers_panel(day: str, gid, lu: L.Lineup, tbl: pd.DataFrame, t: pd.DataFrame, proj: pd.DataFrame,
+                       score: float, model_score: float):
+    """The team's goals, its faceoff specialist's win rate, the starter's save rate and who starts."""
     m, _ = fitted(day)
     team, key = lu.team_id, _okey(gid, day, lu.team_id)
     pj = proj.set_index("player_id") if len(proj) else pd.DataFrame()
     fo_row = proj[proj.Pos == "FO"] if len(proj) else proj
-    fo_model = float(fo_row.fo_pct.iloc[0]) if len(fo_row) and "fo_pct" in fo_row and pd.notna(fo_row.fo_pct.iloc[0]) \
+    fo_now = float(fo_row.fo_pct.iloc[0]) if len(fo_row) and "fo_pct" in fo_row and pd.notna(fo_row.fo_pct.iloc[0]) \
         else np.nan
     g_now = proj[proj.Pos == "G"].player_id.iloc[0] if len(proj) and (proj.Pos == "G").any() else None
     sv_model = m._goalie_sv(g_now) if g_now else float(m._lg_sv)
+    sv_now = float(lu.team.get("sv", sv_model))
     with st.form(key=f"{key}_tform", border=False):
-        st.markdown("**Scoring**")
-        c1, c2 = st.columns(2)
-        off = c1.select_slider("Offence", options=OFF_STEPS, value=min(OFF_STEPS, key=lambda v: abs(v - lu.off)),
-                               format_func=lambda v: "Model" if v == 1 else f"{(v - 1) * 100:+.0f}%", key=f"{key}_off",
-                               help="Multiplies this team's projected score")
-        dfn = c2.select_slider("Defence", options=DEF_STEPS, value=min(DEF_STEPS, key=lambda v: abs(v - lu.dfn)),
-                               format_func=lambda v: "Model" if v == 1 else f"{(1 - v) * 100:+.0f}%", key=f"{key}_def",
-                               help="Right = better defence: multiplies the opponent's projected score")
-        c3, c4 = st.columns(2)
-        margin = c3.number_input("Margin (goals)", -4.0, 4.0, float(lu.team.get("margin", 0.0)), 0.25, key=f"{key}_mg",
-                                 help="Adds goals to this team's margin (half to its score, half off the opponent's). "
-                                      "Total unchanged.")
-        pace = c4.select_slider("Pace", options=PACE_STEPS,
-                                value=min(PACE_STEPS, key=lambda v: abs(v - lu.team.get("pace", 1.0))),
-                                format_func=lambda v: "Model" if v == 1 else f"{(v - 1) * 100:+.0f}%", key=f"{key}_pc",
-                                help="Scales both teams' scores (the game total); margin unchanged")
-        st.markdown("**Faceoffs & goaltending**")
-        c5, c6 = st.columns(2)
-        fo = c5.number_input("Faceoff win %", 0.0, 80.0, float(lu.team.get("fo", 0.0)) * 100, 1.0, key=f"{key}_fo",
-                             help="Your faceoff win rate for this team's specialist tonight. 0 = model.")
-        c5.caption(f"Model: {fo_model:.1%}" if np.isfinite(fo_model) else "Model: no specialist dressed")
-        sv = c6.number_input("Save %", 0.0, 80.0, float(lu.team.get("sv", 0.0)) * 100, 0.5, key=f"{key}_sv",
-                             help="Starting goalie's save rate tonight; moves his saves and the opponent's score. "
-                                  "0 = model.")
-        c6.caption(f"Model: {sv_model:.1%} ({tbl.name.get(g_now, '') if g_now else 'league average'})")
-        st.markdown("**Starting goalie**")
+        c1, c2, c3 = st.columns(3)
+        goals = c1.number_input("Goals scored", 1.0, 30.0, round(float(score), 1), 0.5, key=f"{key}_goals",
+                                help="This team's projected score tonight (2-point goals count 2). Every player's "
+                                     "goals and assists are shared out to match it.")
+        c1.caption(f"Model {model_score:.1f}")
+        if np.isfinite(fo_now):
+            fo = c2.number_input("Faceoff win %", 20.0, 80.0, round(fo_now * 100, 1), 1.0, key=f"{key}_fo",
+                                 help="The faceoff specialist's win rate tonight. Moves his faceoff wins and "
+                                      "possessions for both teams.")
+            c2.caption(f"Model {fo_row.Player.iloc[0]}: matchup-based")
+        else:
+            fo = None
+            c2.caption("No faceoff specialist active.")
+        sv = c3.number_input("Save %", 30.0, 80.0, round(sv_now * 100, 1), 0.5, key=f"{key}_sv",
+                             help="The starting goalie's save rate tonight. Moves his saves and the goals the "
+                                  "opponent scores.")
+        c3.caption(f"Model {sv_model:.1%} ({tbl.name.get(g_now, '') if g_now else 'league average'})")
         gks = [p for p in (list(t.player_id) if len(t) else []) if tbl.pos.get(p) == "G"]
         gks += [p for p in tbl[(tbl.current_team == team) & (tbl.pos == "G")].index if p not in gks]
         g_opts = [None] + gks
@@ -1044,75 +1079,27 @@ def team_overrides(day: str, gid, lu: L.Lineup, tbl: pd.DataFrame, t: pd.DataFra
             if i is None:
                 return "Model picks (most recent starter)"
             s_ = pj.at[i, "saves"] if i in pj.index and "saves" in pj.columns else np.nan
-            return (f"{tbl.name.get(i, i)} · {m._goalie_sv(i):.1%} sv" + (f" · {s_:.1f} proj saves" if pd.notna(s_) else "")
-                    + ("" if i in set(t.player_id) else " · not dressed"))
-        goalie = st.radio("Goalie", g_opts, index=g_opts.index(lu.goalie) if lu.goalie in g_opts else 0,
-                          format_func=glab, key=f"{key}_goalie", label_visibility="collapsed")
-        raw = score / max(lu.off, 1e-6)
-        st.caption(f"Offence {(off - 1) * 100:+.0f}% ≈ {(off - 1) * raw:+.1f} goals · margin {margin:+.2f} goals · "
-                   f"pace {(pace - 1) * 100:+.0f}% ≈ {(pace - 1) * 24:+.1f} on the total")
-        go = st.form_submit_button("Apply team overrides", type="primary", width="stretch")
+            return (f"{tbl.name.get(i, i)} · {m._goalie_sv(i):.1%} save rate"
+                    + (f" · {s_:.1f} saves" if pd.notna(s_) else "") + ("" if i in set(t.player_id) else " · not active"))
+        goalie = st.radio("Starting goalie", g_opts, index=g_opts.index(lu.goalie) if lu.goalie in g_opts else 0,
+                          format_func=glab, key=f"{key}_goalie", horizontal=False)
+        go = st.form_submit_button("Save team numbers", type="primary", width="stretch", icon=":material/save:")
+    st.caption("Leave a box as it is to keep the model's number. 1 goal is worth roughly 9 points of win probability "
+               "in a close game.")
     if go:
-        team_d = {"margin": float(margin), "pace": float(pace), "fo": float(fo) / 100 if fo > 0 else None,
-                  "sv": float(sv) / 100 if sv > 0 else None}
+        team_d = dict(lu.team)
+        if abs(goals - round(float(score), 1)) > 0.01:
+            team_d["score"] = float(goals)
+            for k in ("margin", "pace"):        # older levers are replaced by the explicit score
+                team_d.pop(k, None)
+        if fo is not None and abs(fo - round(fo_now * 100, 1)) > 0.01:
+            team_d["fo"] = float(fo) / 100
+        if abs(sv - round(sv_now * 100, 1)) > 0.01:
+            team_d["sv"] = float(sv) / 100
         ids = list(lu.players) + ([goalie] if goalie and goalie not in lu.players else [])
-        _save_lu(gid, day, lu, f"Updated {team} team overrides", players=ids, goalie=goalie, off=float(off),
-                 dfn=float(dfn), team={k: v for k, v in team_d.items() if v is not None})
-
-
-def player_overrides(day: str, gid, lu: L.Lineup, tbl: pd.DataFrame, t: pd.DataFrame, proj: pd.DataFrame):
-    """Stat-group multipliers per dressed player."""
-    team, key = lu.team_id, _okey(gid, day, lu.team_id)
-    pj = proj.set_index("player_id") if len(proj) else pd.DataFrame()
-    rows = []
-    for _, r in t.iterrows():
-        v = lu.adj.get(r.player_id, 1.0)
-        d = v if isinstance(v, dict) else {"all": float(v)}
-        role = "fo" if r.Pos == "FO" else ("saves" if r.Pos == "G" else None)
-
-        def pm(s):
-            return float(pj.at[r.player_id, s]) if r.player_id in pj.index and s in pj.columns and \
-                pd.notna(pj.at[r.player_id, s]) else np.nan
-        rows.append({"Pos": r.Pos, "Player": r.Player, "PTS": pm("points"), "Shots": pm("shots"), "GB": pm("ground_balls"),
-                     "Overall %": round(d.get("all", 1.0) * 100), "Scoring %": round(d.get("scoring", 1.0) * 100),
-                     "Shots %": round(d.get("shots", 1.0) * 100), "GB & CT %": round(d.get("poss", 1.0) * 100),
-                     "FO / Saves %": round(d.get(role, 1.0) * 100) if role else None, "player_id": r.player_id,
-                     "role": role})
-    pt = pd.DataFrame(rows)
-    if pt.empty:
-        st.info("Nobody dressed.")
-        return
-    pct = dict(min_value=30, max_value=170, step=5, width=78, format="%d")
-    with st.form(key=f"{key}_pform", border=False):
-        ed = st.data_editor(
-            pt, key=f"{key}_ptable", hide_index=True, width="stretch", height=ui.fit_height(len(pt)),
-            disabled=["Pos", "Player", "PTS", "Shots", "GB"],
-            column_config={
-                "Pos": st.column_config.TextColumn(width=48), "Player": st.column_config.TextColumn(width=135),
-                "PTS": st.column_config.NumberColumn(format="%.2f", width=52, help="Current projection"),
-                "Shots": st.column_config.NumberColumn(format="%.1f", width=52),
-                "GB": st.column_config.NumberColumn(format="%.1f", width=48),
-                "Overall %": st.column_config.NumberColumn(help="Scales every stat (minutes, role)", **pct),
-                "Scoring %": st.column_config.NumberColumn(help="Goals, assists, points", **pct),
-                "Shots %": st.column_config.NumberColumn(help="Shots and shots on goal", **pct),
-                "GB & CT %": st.column_config.NumberColumn(help="Ground balls and caused turnovers", **pct),
-                "FO / Saves %": st.column_config.NumberColumn(help="Faceoff wins (FO) or saves (G)", **pct),
-                "player_id": None, "role": None})
-        go = st.form_submit_button("Apply player overrides", type="primary", width="stretch")
-    st.caption("Every number is a % of the model: 100 = no change, 120 = 20% more, 80 = 20% less. Overall and group % "
-               "multiply (90 × 120 = 108%). Scoring is shared out among teammates, so the team score only moves with "
-               "the Team tab. Full guide: 'How overrides work' at the top of the page.")
-    if go:
-        adj = {}
-        for _, r in ed.iterrows():
-            d = {"all": r["Overall %"] / 100, "scoring": r["Scoring %"] / 100, "shots": r["Shots %"] / 100,
-                 "poss": r["GB & CT %"] / 100}
-            if r.role and pd.notna(r["FO / Saves %"]):
-                d[r.role] = r["FO / Saves %"] / 100
-            d = {k: float(v) for k, v in d.items() if pd.notna(v) and abs(v - 1) > 1e-9}
-            if d:
-                adj[r.player_id] = d["all"] if list(d) == ["all"] else d
-        _save_lu(gid, day, lu, f"Updated {team} player overrides", adj=adj)
+        extra = dict(off=1.0, dfn=1.0) if "score" in team_d else {}
+        _save_lu(gid, day, lu, f"Saved {L.team_name(team)} team numbers", players=ids, goalie=goalie, team=team_d,
+                 **extra)
 
 
 def _adj_text(v) -> str:
@@ -1123,7 +1110,7 @@ def _adj_text(v) -> str:
 
 
 def _changes(lu: L.Lineup, default: L.Lineup, tbl: pd.DataFrame) -> list:
-    """(kind, text, field changes that undo it) for each override against the default."""
+    """(kind, text, field changes that undo it) for each override against the model lineup."""
     if lu.source != "override":
         return []
     nm = lambda p: tbl.name.get(p, p)   # noqa: E731
@@ -1131,23 +1118,28 @@ def _changes(lu: L.Lineup, default: L.Lineup, tbl: pd.DataFrame) -> list:
     for p in [p for p in lu.players if p not in default.players]:
         out.append(("Added", nm(p), dict(players=[x for x in lu.players if x != p],
                                           goalie=None if lu.goalie == p else lu.goalie,
-                                          adj={k: v for k, v in lu.adj.items() if k != p})))
+                                          sets={k: v for k, v in lu.sets.items() if k != p})))
     for p in [p for p in default.players if p not in lu.players]:
-        out.append(("Scratched", nm(p), dict(players=lu.players + [p])))
+        out.append(("Inactive", nm(p), dict(players=lu.players + [p])))
     for p, v in lu.positions.items():
         if v != tbl.pos.get(p, v):
             out.append(("Position", f"{nm(p)}: {tbl.pos.get(p)} → {v}",
                         dict(positions={k: x for k, x in lu.positions.items() if k != p})))
+    for p, v in lu.sets.items():
+        txt = ", ".join(f"{x:.2f} {SET_LAB.get(s, s)}" for s, x in v.items())
+        out.append(("Numbers", f"{nm(p)}: {txt} per game", dict(sets={k: x for k, x in lu.sets.items() if k != p})))
     for p, v in lu.adj.items():
         if not L.adj_is_default(v):
-            out.append(("Player", f"{nm(p)}: {_adj_text(v)}", dict(adj={k: x for k, x in lu.adj.items() if k != p})))
+            out.append(("Older % change", f"{nm(p)}: {_adj_text(v)}",
+                        dict(adj={k: x for k, x in lu.adj.items() if k != p})))
     if lu.off != 1:
-        out.append(("Offence", f"{(lu.off - 1) * 100:+.0f}%", dict(off=1.0)))
+        out.append(("Older % change", f"offence {(lu.off - 1) * 100:+.0f}%", dict(off=1.0)))
     if lu.dfn != 1:
-        out.append(("Defence", f"{(1 - lu.dfn) * 100:+.0f}%", dict(dfn=1.0)))
-    lab = {"margin": lambda v: f"{v:+.2f} goals", "pace": lambda v: f"{(v - 1) * 100:+.0f}%",
-           "fo": lambda v: f"{v:.0%} win rate", "sv": lambda v: f"{v:.1%} save rate"}
-    names_ = {"margin": "Margin", "pace": "Pace", "fo": "Faceoffs", "sv": "Save %"}
+        out.append(("Older % change", f"defence {(1 - lu.dfn) * 100:+.0f}%", dict(dfn=1.0)))
+    lab = {"score": lambda v: f"{v:.1f} goals", "margin": lambda v: f"{v:+.2f} goals margin",
+           "pace": lambda v: f"pace {(v - 1) * 100:+.0f}%", "fo": lambda v: f"{v:.0%} win rate",
+           "sv": lambda v: f"{v:.1%} save rate"}
+    names_ = {"score": "Goals scored", "margin": "Margin", "pace": "Pace", "fo": "Faceoffs", "sv": "Save %"}
     for k, v in lu.team.items():
         out.append((names_.get(k, k), lab.get(k, str)(v), dict(team={a: b for a, b in lu.team.items() if a != k})))
     if lu.goalie is not None:
@@ -1159,14 +1151,14 @@ def changes_panel(day: str, gid, lu: L.Lineup, default: L.Lineup, tbl: pd.DataFr
     key = _okey(gid, day, lu.team_id)
     ch = _changes(lu, default, tbl)
     if not ch:
-        st.caption("Default lineup, no overrides.")
+        st.caption("The model's lineup, nothing changed.")
     for i, (kind, txt, undo) in enumerate(ch):
         c1, c2 = st.columns([5, 1])
         c1.markdown(ui.pill(kind, "green" if kind == "Added" else "amber") + esc(txt), unsafe_allow_html=True)
         if c2.button("Undo", key=f"{key}_undo_{i}"):
             _save_lu(gid, day, lu, f"Undid: {txt}", **undo)
-    if ch and st.button("Reset all overrides", key=f"{key}_reset_c", width="stretch"):
-        _reset_lu(gid, day, lu.team_id, f"{lu.team_id} back to the default lineup")
+    if ch and st.button("Reset to the model", key=f"{key}_reset_c", width="stretch"):
+        _reset_lu(gid, day, lu.team_id, f"{lu.team_id} back to the model")
     if lu.removed:
         st.caption("Left out of the last game's lineup automatically: "
                    + ", ".join(f"{tbl.name.get(k, k)} ({v})" for k, v in lu.removed.items()))
@@ -1177,21 +1169,27 @@ def _n_changes(lu: L.Lineup, default: L.Lineup, tbl: pd.DataFrame) -> int:
 
 
 def team_editor(day: str, gid, lu: L.Lineup, default: L.Lineup, tbl: pd.DataFrame, proj: pd.DataFrame,
-                score: float, base_score: float, tabs=("Lineup", "Team", "Players", "Changes")):
-    t = _lineup_table(lu, tbl, proj)
-    team_header(lu.team_id, lu, t, score, base_score)
-    labels = [f"Changes ({_n_changes(lu, default, tbl)})" if x == "Changes" else x for x in tabs]
-    ts = st.tabs(labels)
-    for name, tab in zip(tabs, ts):
-        with tab:
-            if name == "Lineup":
-                lineup_panel(day, gid, lu, tbl, t)
-            elif name == "Team":
-                team_overrides(day, gid, lu, tbl, t, proj, score)
-            elif name == "Players":
-                player_overrides(day, gid, lu, tbl, t, proj)
-            else:
-                changes_panel(day, gid, lu, default, tbl)
+                score: float, base_score: float, model_proj: pd.DataFrame | None = None):
+    recent = _recent(day, _mtime())
+    t = _lineup_table(lu, tbl, proj, model_proj if model_proj is not None else proj, recent)
+    team_header(lu.team_id, lu, t, score, base_score, proj)
+    tabs = st.tabs(["Roster & player numbers", "Team numbers", f"Changes ({_n_changes(lu, default, tbl)})"])
+    with tabs[0]:
+        roster_panel(day, gid, lu, tbl, t)
+    with tabs[1]:
+        team_numbers_panel(day, gid, lu, tbl, t, proj, score, base_score)
+    with tabs[2]:
+        changes_panel(day, gid, lu, default, tbl)
+
+
+def _model_base(day: str, gid, home: str, away: str, playoff: bool, hl: L.Lineup, al: L.Lineup, pr: dict,
+                n_sims: int) -> dict:
+    """The projection with the model's own lineups (pr itself when nothing is overridden)."""
+    if hl.source != "override" and al.source != "override":
+        return pr
+    m, _ = fitted(day)
+    hd, ad = L.default_lineup(m, gid, home), L.default_lineup(m, gid, away)
+    return _project(day, _lu_key(hd), _lu_key(ad), playoff, n_sims, _mtime())
 
 
 def page_lineups():
@@ -1201,8 +1199,8 @@ def page_lineups():
     gid, home, away, playoff, row = pick_game(day)
     odds_toggle()
     ui.header(f"Lineups · {L.team_name(away)} @ {L.team_name(home)}", kicker=day_kicker(day),
-              sub="Who dresses, player and team overrides, the starting goalie. Saved overrides drive every page "
-                  "and the BOSS file.",
+              sub="Who plays and where, the starting goalie, and your own numbers for any player or the team. "
+                  "Saved changes drive every page and the BOSS file.",
               meta=ui.pill("Saved to: " + ("shared gist" if store.backend() == "gist" else "this machine"), "grey"))
     if store.on_cloud() and store.backend() != "gist":
         st.warning("Saved lineups on Streamlit Cloud need the `gist_id` and `github_token` secrets, "
@@ -1211,59 +1209,50 @@ def page_lineups():
     hl, al = lineups(day, gid, home, away)
     hd, ad = L.default_lineup(m, gid, home), L.default_lineup(m, gid, away)
     pr, _, _ = project(day, gid, home, away, playoff, n_sims=LINEUP_SIMS)
-    base = _project(day, _lu_key(hd), _lu_key(ad), playoff, LINEUP_SIMS, _mtime()) \
-        if (hl.source == "override" or al.source == "override") else pr
+    base = _model_base(day, gid, home, away, playoff, hl, al, pr, LINEUP_SIMS)
     st.html(ui.CSS + LINEUP_CSS + matchup_card(pr, base, hl, al))
-    with st.expander("How overrides work: what the numbers mean and how to change them", icon=":material/help:"):
+    with st.expander("How to change a lineup", icon=":material/help:"):
         st.markdown(OVERRIDE_HELP)
     tbl = players(day)
-    left, right = st.columns(2, gap="large")
-    with left:
-        team_editor(day, gid, al, ad, tbl, pr["players"][pr["players"].Team == away], pr["mu_a"], base["mu_a"])
-    with right:
-        team_editor(day, gid, hl, hd, tbl, pr["players"][pr["players"].Team == home], pr["mu_h"], base["mu_h"])
+    side = st.segmented_control(
+        "Team", [away, home], default=away, key=f"lu_side_{gid or 'custom-' + day}",
+        format_func=lambda t_: f"{L.team_name(t_)} ({'away' if t_ == away else 'home'})"
+        + (" ✎" if (hl if t_ == home else al).source == "override" else ""),
+        label_visibility="collapsed") or away
+    lu, dl = (hl, hd) if side == home else (al, ad)
+    score, mscore = (pr["mu_h"], base["mu_h"]) if side == home else (pr["mu_a"], base["mu_a"])
+    team_editor(day, gid, lu, dl, tbl, pr["players"][pr["players"].Team == side], score, mscore,
+                model_proj=base["players"][base["players"].Team == side])
 
 
 OVERRIDE_HELP = """
-**Every number is a percentage of the model. 100 = leave it alone.** 120 means "20% more than the model
-expects", 80 means "20% less". Nothing is a 0-100 grade of how good a player is.
+**Everything is in real numbers per game.** Each box starts at the model's projection. Type a different number
+and that becomes your number for tonight. Leave a box as it is and the model keeps its own.
 
-**Lineup tab: who dresses, where, and a quick rating**
-- **✓** untick to scratch a player; **Add players** to dress someone else (his own team first, then the league).
-- **Pos** where he plays tonight. Players do move: midfielders slide to attack, offensive midfielders run SSDM
-  shifts and the other way round, LSMs drop to close defence and defenders pick up a long pole. His own stats
-  still lead; the new position changes which group he is compared with and his role (a pole at D is a
-  ground-ball and caused-turnover player, a midfielder at attack shoots a bit more). The fewer games he has
-  played, the more the position matters.
-- **Rating** a quick preset for his whole projection: Featured 120, Hot 110, Model 100, Limited 90,
-  Out of form 80, Spot role 60 (a part-time or limited-minutes night).
+**Roster & player numbers**
+- **✓** untick to make a player inactive. **Add players** to make someone else active (his own team first,
+  then the league and free agents).
+- **Pos** where he plays tonight. Players do move: midfielders slide to attack, offensive midfielders run
+  SSDM shifts and the other way round, LSMs drop to close defence and close defenders pick up a long pole.
+  His own stats still lead; the new position changes which group he's compared with and his role.
+- **Goals, Assists, Shots, GB, CT** his numbers per game. **Model** shows the model's own numbers and
+  **Last 10** his averages over his last 10 PLL games, so you can see what's realistic.
+  Examples: a featured attackman, Goals 3.0 instead of 2.3; a pole drawing the other team's best attackman,
+  CT 1.5; a midfielder on limited shifts, Goals 0.5 and Shots 3.
+- **Goals and assists are shared.** The team still scores its projected goals, so the teammates you
+  didn't set give back what you added (or pick up what you took away). Shots, GB and CT are his alone.
+  If the goals you set add up to more than the team's score, the team score rises to match.
 
-**How a rating plays out.** The team's score is fixed by the team model, so scoring is *shared out*. Bump one
-attackman to 120 and his goals and assists rise, then the whole roster is scaled back so the team still scores
-what it was projected to. He ends up roughly +15% and each teammate gives back a little. Ground balls, caused
-turnovers, faceoffs and saves are not shared, so a 120 on those is a plain +20%. **To make the whole team
-score more, use the Team tab**, not player ratings.
+**Team numbers**
+- **Goals scored** the team's projected score tonight. Every player's goals and assists follow it.
+- **Faceoff win %** the specialist's win rate tonight (moves his faceoff wins).
+- **Save %** the starter's save rate tonight (moves his saves and the goals the opponent scores).
+- **Starting goalie** who starts; "Model picks" uses the most recent starter.
 
-**Players tab: fine-tuning one stat group (all 100 = model)**
-- **Overall %** the same as Rating, but any number from 30 to 170.
-- **Scoring %** goals, assists and points. **Shots %** shots and shots on goal.
-  **GB & CT %** ground balls and caused turnovers. **FO / Saves %** faceoff wins (FO) or saves (G).
-- They multiply: Overall 90 with Scoring 120 is 0.9 x 1.2 = 108% on his scoring. Examples: a shooter who
-  will get more looks, Shots 115; a pole drawing the other team's best attackman, GB & CT 110;
-  a FOGO facing an elite specialist, FO 85.
-
-**Team tab: the team's score and the game total**
-- **Offence** +5% multiplies this team's projected score by 1.05 (about +0.6 goals on a 12-goal projection).
-- **Defence** moving right means a better defence: +5% takes 5% off the *opponent's* score.
-- **Margin (goals)** +1 adds half a goal to this team and takes half a goal off the opponent. The total doesn't move.
-- **Pace** scales both teams' scores (the game total); the margin doesn't move.
-- **Faceoff win %** replaces the specialist's model win rate tonight (shown under the box). 0 = model.
-- **Save %** replaces the starter's model save rate. It moves his saves and the opponent's score. 0 = model.
-- **Starting goalie** picks who starts; "Model picks" uses the most recent starter.
-
-**Saving.** Each tab has its own Save / Apply button, and every change is listed under **Changes** with an
-Undo button. Overrides cover this game only (whole-season changes live under Season › Teams). They feed every
-page and the BOSS file. Lineups simulates 4,000 times for speed; Game, Slate and BOSS use the full 10,000.
+**Saving and undoing.** Each tab has its own Save button. Every change is listed under **Changes** with an
+Undo button, and **Reset to the model** clears the team. Changes cover this game only (whole-season changes
+live under Season › Teams). They feed every page and the BOSS file. Lineups simulates 4,000 times for
+speed; Game, Slate and BOSS use the full 10,000.
 """
 
 
@@ -1781,7 +1770,7 @@ def season_playoffs(sp, T: pd.DataFrame):
     else:
         st.dataframe((mat * 100).round(0).map(lambda v: f"{v:.0f}%" if pd.notna(v) else "—"), width="stretch")
     st.caption("Row team's chance of beating the column team at a neutral site, from each team's rating plus any "
-               "playoff-only adjustment (Season overrides). Home field adds about 0.4 goals.")
+               "playoff-only adjustment (Season › Teams). Home field adds about 0.4 goals.")
 
 
 def season_players(sp):
@@ -1813,7 +1802,7 @@ def season_players(sp):
                                               help="Expected games left (his share of the team's remaining games)"),
         **{SHORT[s]: st.column_config.NumberColumn(format=fmt, width="small") for s in SEASON_STATS}})
     st.caption("Season total = actual so far + the projection for each remaining game he is expected to play. Change "
-               "who plays, how many games and player ratings on Season overrides.")
+               "who plays, games, positions and per-game numbers on Season › Teams.")
     st.download_button("Download CSV", t.to_csv(index=False), f"pll_season_{sp.season}.csv", "text/csv")
 
 
@@ -1839,11 +1828,11 @@ def season_leaders(sp):
 
 # ---- Teams (season overrides)
 #
-# One page per team for the season: a field view of the depth chart, then tabs to change who dresses
+# One page per team for the season: a field view of the depth chart, then tabs to change who is active
 # (by position group), games played and ratings, goalie starts, roster moves (sign / trade / release) and
 # team strength. Everything saves to the season override record (pll/season.py) and feeds Standings, Playoffs
 # and Player totals. Overrides: team {margin, playoff}, moves {pid: team | ""}, depth {team: [ids]},
-# games {pid: share}, rating {pid: mult}, starts {team: {goalie: share}}.
+# games {pid: share}, per_game {pid: {stat: avg}} (older: rating {pid: mult}), starts {team: {goalie: share}}.
 
 SOV_CSS = """<style>
 .sov-row {display:grid; grid-template-columns: repeat(4, 1fr); gap:10px; margin:2px 0 6px;}
@@ -1943,7 +1932,7 @@ def field_html(ids: list, tbl: pd.DataFrame, pl: pd.DataFrame, left_t: int, game
 def _n_season_ov(ov: dict) -> int:
     return (sum(len(v) for v in (ov.get("team") or {}).values()) + len(ov.get("moves") or {}) +
             len(ov.get("depth") or {}) + len(ov.get("games") or {}) + len(ov.get("rating") or {}) +
-            len(ov.get("starts") or {}) + len(ov.get("positions") or {}))
+            len(ov.get("starts") or {}) + len(ov.get("positions") or {}) + len(ov.get("per_game") or {}))
 
 
 def _save_season(year: int, ov: dict, msg: str):
@@ -1965,7 +1954,7 @@ def _team_changes(ov: dict, team: str, tbl: pd.DataFrame) -> int:
     n = len((ov.get("team") or {}).get(team, {})) + int(team in (ov.get("depth") or {})) + \
         int(team in (ov.get("starts") or {}))
     n += sum(1 for p_, to in (ov.get("moves") or {}).items() if to == team or tbl.team_id.get(p_) == team)
-    for k in ("games", "rating", "positions"):
+    for k in ("games", "rating", "positions", "per_game"):
         n += sum(1 for p_ in (ov.get(k) or {}) if tbl.current_team.get(p_) == team)
     return n
 
@@ -2037,19 +2026,19 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
     st.html(field_html(ids, tbl, pl, left_t, games_, starts_))
 
     t_depth, t_games, t_gk, t_moves, t_str, t_all, t_league = st.tabs(
-        ["Depth chart", "Games & ratings", "Goalies", "Roster moves", "Team strength", f"All changes ({_n_season_ov(ov)})",
+        ["Depth chart", "Games & numbers", "Goalies", "Roster moves", "Team strength", f"All changes ({_n_season_ov(ov)})",
          "League overview"])
     roster = tbl[tbl.current_team == team_]
     par = S.player_value(m)
     custom = team_ in (ov.get("depth") or {})
 
-    # ---- depth chart: one board, dress / position per player, live position counts
+    # ---- depth chart: one board, active / position per player, live position counts
     with t_depth:
-        skater_pos = [p for p in S.POS_SHAPE if p != "G"]
+        field_pos = [p for p in S.POS_SHAPE if p != "G"]
         pool = [p for p in dict.fromkeys(list(roster.index) + ids) if tbl.pos.get(p) != "G"]
         dkey = f"sov_depth_{team_}"
         base = pd.DataFrame({
-            "Dress": [p in ids for p in pool],
+            "Active": [p in ids for p in pool],
             "Plays as": [tbl.pos.get(p, "M") for p in pool],
             "Player": [nm.get(p, p) for p in pool],
             "Natural": [natural.get(p, tbl.pos.get(p, "")) for p in pool],
@@ -2061,7 +2050,7 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
                             for p in pool],
             "player_id": pool})
         base["_o"] = base["Plays as"].map(POS_ORDER).fillna(9)
-        base = base.sort_values(["Dress", "_o", "Value"], ascending=[False, True, False]).drop(columns="_o") \
+        base = base.sort_values(["Active", "_o", "Value"], ascending=[False, True, False]).drop(columns="_o") \
             .reset_index(drop=True)
         # live state: the editor's pending edits, applied to the base table (no form, so the counts update as you go)
         cur = base.copy()
@@ -2069,19 +2058,19 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
             for c, v in chg.items():
                 if int(i) < len(cur) and c in cur:
                     cur.at[int(i), c] = v
-        dressed = cur[cur.Dress]
-        counts = dressed["Plays as"].value_counts().to_dict()
+        active = cur[cur.Active]
+        counts = active["Plays as"].value_counts().to_dict()
         chips = []
-        for pos in skater_pos:
+        for pos in field_pos:
             n, want = counts.get(pos, 0), S.POS_SHAPE[pos]
             kind = "ok" if n == want else ("warn" if abs(n - want) == 1 else "bad")
             chips.append(f"<span class='dc {kind}'><b>{pos}</b> {n}<i>/{want}</i></span>")
-        n_sk = len(dressed)
+        n_sk = len(active)
         tot_kind = "ok" if n_sk == 17 else ("warn" if abs(n_sk - 17) <= 1 else "bad")
-        moved = cur[cur.Dress & (cur["Plays as"] != cur.Natural)]
+        moved = cur[cur.Active & (cur["Plays as"] != cur.Natural)]
         src_lab = "Your depth chart" if custom else "Model's depth chart"
-        st.html(ui.CSS + DEPTH_CSS + f"<div class='dcs'>{''.join(chips)}<span class='dc {tot_kind} tot'><b>Skaters</b> "
-                f"{n_sk}<i>/17</i></span><span class='dc g'><b>G</b> set on Goalies</span><span class='dc g'>{src_lab}</span></div>"
+        st.html(ui.CSS + DEPTH_CSS + f"<div class='dcs'>{''.join(chips)}<span class='dc {tot_kind} tot'><b>Field players</b> "
+                f"{n_sk}<i>/17</i></span><span class='dc g'><b>+ 2 G</b> set on Goalies</span><span class='dc g'>{src_lab}</span></div>"
                 + ("<div class='dmv'>Out of position: " + ", ".join(
                     f"{esc(x.Player)} <b>{esc(x.Natural)}→{esc(x['Plays as'])}</b>" for _, x in moved.iterrows())
                    + "</div>" if len(moved) else ""))
@@ -2090,9 +2079,10 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
             disabled=["Player", "Natural", "Status", "Value", "Season proj"],
             column_config={
                 "player_id": None,
-                "Dress": st.column_config.CheckboxColumn("Dress", width=62, help="Plays in the remaining games"),
+                "Active": st.column_config.CheckboxColumn("Active", width=62,
+                                                          help="On the active gameday roster for the remaining games"),
                 "Plays as": st.column_config.SelectboxColumn(
-                    "Plays as", options=skater_pos, required=True, width=95,
+                    "Plays as", options=field_pos, required=True, width=95,
                     help="The position he plays this season. Common moves: M ↔ A, offensive M ↔ SSDM, LSM ↔ D. "
                          "His own stats still lead; the position changes who he's compared with and his role."),
                 "Player": st.column_config.TextColumn(width=170),
@@ -2100,16 +2090,17 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
                 "Status": st.column_config.TextColumn(width=95),
                 "Value": st.column_config.NumberColumn(format="%+.2f", width=70,
                                                        help="Career goals of margin per game above a replacement player"),
-                "Season proj": st.column_config.TextColumn(width=95, help="Projected season total (dressed players)")})
+                "Season proj": st.column_config.TextColumn(width=95, help="Projected season total (active players)")})
         b1, b2 = st.columns([3, 1])
         go = b1.button("Save depth chart", type="primary", width="stretch", icon=":material/save:", key=f"sov_dsave_{team_}")
         rs = b2.button("Back to the model's", width="stretch", icon=":material/restart_alt:", key=f"sov_dreset_{team_}")
-        st.caption("Tick who dresses and pick the position each player plays. The chips above count the dressed "
-                   "players against a usual game day (A 3 · M 5 · FO 1 · SSDM 3 · LSM 2 · D 3). Moving a player changes "
+        st.caption("Tick who is active and pick the position each player plays. The chips above count the active "
+                   "field players against a usual gameday roster (A 3 · M 5 · FO 1 · SSDM 3 · LSM 2 · D 3, plus 2 "
+                   "goalies = 19). Moving a player changes "
                    "his role, not his talent: a midfielder at attack keeps his own scoring rate, nudged toward attack "
                    "norms, and more so the fewer games he has played.")
         if go:
-            keep = ed[ed.Dress]
+            keep = ed[ed.Active]
             gks = [p for p in ids if tbl.pos.get(p) == "G"]
             new = json.loads(json.dumps(ov))
             new.setdefault("depth", {})[team_] = list(keep.player_id) + gks
@@ -2119,7 +2110,7 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
                     pos_new[x.player_id] = x["Plays as"]
             new["positions"] = pos_new
             st.session_state.pop(dkey, None)
-            _save_season(year, new, f"Saved {L.team_name(team_)} depth chart ({len(keep)} skaters)")
+            _save_season(year, new, f"Saved {L.team_name(team_)} depth chart ({len(keep)} field players)")
         if rs:
             new = json.loads(json.dumps(ov))
             new["depth"] = {k: v for k, v in (new.get("depth") or {}).items() if k != team_}
@@ -2127,43 +2118,68 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
             st.session_state.pop(dkey, None)
             _save_season(year, new, f"{L.team_name(team_)} depth chart back to the model's")
 
-    # ---- games played and ratings, every dressed skater
+    # ---- games played and per-game numbers, every active field player
     with t_games:
         sk = [p for p in ids if tbl.pos.get(p) != "G"]
         rating_ = ov.get("rating") or {}
+        pg_ = ov.get("per_game") or {}
+        gl_ = pl.games_left if "games_left" in pl else pd.Series(dtype=float)
+
+        def per_game(p, s_):
+            g_ = float(gl_.get(p, 0) or 0)
+            v = pl[f"r_{s_}"].get(p, np.nan) if f"r_{s_}" in pl else np.nan
+            return round(float(v) / g_, 2) if g_ > 0 and pd.notna(v) else np.nan
+        recent = _recent(as_of, _mtime())
         rows = pd.DataFrame({
             "Pos": [tbl.pos.get(p, "") for p in sk], "Player": [nm.get(p, p) for p in sk],
             "Status": [{"O": "Out", "IR": "IR", "D": "Doubtful", "Q": "Questionable"}.get(tbl.injury.get(p, ""), "")
                        for p in sk],
-            "Proj": [(lambda s_, lab_: f"{pl[s_].get(p, np.nan):.1f} {lab_}" if s_ in pl and pd.notna(pl[s_].get(p, np.nan))
-                      else "—")(*ROLE_SEASON.get(tbl.pos.get(p, "M"), ("points", "PTS"))) for p in sk],
             "Games": [round(games_.get(p, 1.0) * left_t) for p in sk],
-            "Rating %": [round(rating_.get(p, 1.0) * 100) for p in sk], "player_id": sk})
+            **{lab: [per_game(p, s_) for p in sk] for lab, s_ in SET_COLS.items()},
+            "Last 10": [_summary(recent.loc[p], tbl.pos.get(p, "M")) if p in recent.index else "no PLL games"
+                        for p in sk],
+            "Yours": ["✎" if pg_.get(p) or p in rating_ else "" for p in sk],
+            "player_id": sk})
         rows["_o"] = rows.Pos.map(POS_ORDER).fillna(9)
-        rows = rows.sort_values("_o").drop(columns="_o")
+        rows = rows.sort_values("_o").drop(columns="_o").reset_index(drop=True)
         st.caption(f"Games = how many of the {left_t} remaining games he plays (injury, rest, a late signing); the "
-                   "best healthy bench player at his position covers the rest. Rating % scales his projection in "
-                   "every game: 120 = bigger role or better form, 80 = smaller.")
+                   "best healthy bench player at his position covers the rest. The numbers are his averages per game "
+                   "for the rest of the season: type one to set it. Goals and assists are shared, so the teammates "
+                   "you leave alone give back what you add; shots, GB and CT are his alone. To move the team's own "
+                   "scoring, use Team strength.")
+        num = dict(min_value=0.0, max_value=30.0, step=0.1, format="%.2f", width=66)
         with st.form("sov_games"):
             ed = st.data_editor(rows, hide_index=True, width="stretch", height=min(700, ui.fit_height(len(rows))),
-                                disabled=["Pos", "Player", "Status", "Proj"],
+                                disabled=["Pos", "Player", "Status", "Last 10", "Yours"],
                                 column_config={"player_id": None,
                                                "Pos": st.column_config.TextColumn(width=52, help=POS_HELP),
-                                               "Proj": st.column_config.TextColumn("Season proj", width=100),
                                                "Games": st.column_config.NumberColumn(
-                                                   min_value=0, max_value=max(left_t, 1), step=1, format="%d", width=80),
-                                               "Rating %": st.column_config.NumberColumn(
-                                                   min_value=30, max_value=170, step=5, format="%d%%", width=90)})
-            go = st.form_submit_button("Save games & ratings", type="primary", width="stretch", icon=":material/save:")
+                                                   min_value=0, max_value=max(left_t, 1), step=1, format="%d", width=70),
+                                               **{lab: st.column_config.NumberColumn(lab, help=f"{lab} per game", **num)
+                                                  for lab in SET_COLS},
+                                               "Last 10": st.column_config.TextColumn(width=160,
+                                                                                      help="Averages, last 10 PLL games"),
+                                               "Yours": st.column_config.TextColumn("", width=28)})
+            b1, b2 = st.columns([3, 1])
+            go = b1.form_submit_button("Save games & numbers", type="primary", width="stretch", icon=":material/save:")
+            rs = b2.form_submit_button("Back to the model's", width="stretch", icon=":material/restart_alt:")
         if go:
             g2 = {k: v for k, v in games_.items() if k not in sk}
-            r2 = {k: v for k, v in rating_.items() if k not in sk}
+            p2 = {k: dict(v) for k, v in pg_.items()}
             for _, x in ed.iterrows():
                 if left_t and x.Games < left_t:
                     g2[x.player_id] = round(float(x.Games) / left_t, 3)
-                if x["Rating %"] != 100:
-                    r2[x.player_id] = float(x["Rating %"]) / 100
-            _save_season(year, {**ov, "games": g2, "rating": r2}, f"Saved {L.team_name(team_)} games & ratings")
+                o = rows.set_index("player_id").loc[x.player_id]
+                for lab, s_ in SET_COLS.items():
+                    if pd.notna(x[lab]) and (pd.isna(o[lab]) or abs(float(x[lab]) - float(o[lab])) > 0.004):
+                        p2.setdefault(x.player_id, {})[s_] = round(float(x[lab]), 2)
+            _save_season(year, {**ov, "games": g2, "per_game": {k: v for k, v in p2.items() if v}},
+                         f"Saved {L.team_name(team_)} games & numbers")
+        if rs:
+            _save_season(year, {**ov, "games": {k: v for k, v in games_.items() if k not in sk},
+                                "per_game": {k: v for k, v in pg_.items() if k not in sk},
+                                "rating": {k: v for k, v in rating_.items() if k not in sk}},
+                         f"{L.team_name(team_)} games & numbers back to the model's")
 
     # ---- goalie starts
     with t_gk:
@@ -2248,7 +2264,7 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
         with st.expander(f"Full {L.team_name(team_)} roster ({len(roster)})"):
             rr = roster.assign(_o=roster.pos.map(POS_ORDER).fillna(9)).sort_values(["_o", "name"])
             st.dataframe(pd.DataFrame({
-                "Player": rr.name, "Pos": rr.pos, "Dresses": ["✓" if p in ids else "" for p in rr.index],
+                "Player": rr.name, "Pos": rr.pos, "Active": ["✓" if p in ids else "" for p in rr.index],
                 "Status": rr.injury.map({"O": "Out", "IR": "IR", "D": "Doubtful", "Q": "Questionable"}).fillna(""),
                 "Value": [par.get(p, np.nan) for p in rr.index]}), hide_index=True, width="stretch",
                 column_config={"Value": st.column_config.NumberColumn(format="%+.2f")})
@@ -2287,7 +2303,7 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
         for p_, to in moves.items():
             items.append(("Move", f"{nm.get(p_, p_)} → {L.team_name(to) if to else 'out for the season'}", ("moves", p_)))
         for t, d_ in (ov.get("depth") or {}).items():
-            items.append(("Depth", f"{L.team_name(t)}: custom depth chart ({len(d_)} dressed)", ("depth", t)))
+            items.append(("Depth", f"{L.team_name(t)}: custom depth chart ({len(d_)} active)", ("depth", t)))
         for t, sp_ in (ov.get("starts") or {}).items():
             items.append(("Goalies", f"{L.team_name(t)}: " + ", ".join(f"{nm.get(g, g)} {v:.0%}" for g, v in sp_.items()),
                           ("starts", t)))
@@ -2296,8 +2312,11 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
                                       f"(usually {LONG_POS.get(natural.get(p_, ''), natural.get(p_, ''))})", ("positions", p_)))
         for p_, f in (ov.get("games") or {}).items():
             items.append(("Games", f"{nm.get(p_, p_)} plays {f:.0%} of remaining games", ("games", p_)))
+        for p_, v_ in (ov.get("per_game") or {}).items():
+            items.append(("Numbers", f"{nm.get(p_, p_)}: " + ", ".join(f"{x:.2f} {SET_LAB.get(k, k)}" for k, x in v_.items())
+                          + " per game", ("per_game", p_)))
         for p_, f in (ov.get("rating") or {}).items():
-            items.append(("Rating", f"{nm.get(p_, p_)} at {f:.0%}", ("rating", p_)))
+            items.append(("Older % change", f"{nm.get(p_, p_)} at {f:.0%}", ("rating", p_)))
         if not items:
             st.info("No season overrides yet. Everything is the model.", icon=":material/info:")
         for i, (kind, txt, ref) in enumerate(items):
@@ -2530,7 +2549,7 @@ def page_player():
                                                      pl_.p_lead.iloc[0] >= 0.01 else ""),
                          delta_color="off", delta_arrow="off")
             st.caption(f"Season total = actual so far + the projection for each game he's expected to play"
-                       f" ({sp.mode}). Change his games or rating on Teams.")
+                       f" ({sp.mode}). Change his games or per-game numbers on Season › Teams.")
     except Exception as e:   # noqa: BLE001 - the season sim must never take the player page down
         st.caption(f"Season projection unavailable ({type(e).__name__}).")
 
@@ -2636,20 +2655,20 @@ def page_history():
 def page_model():
     ui.header("How it works", kicker="Research", sub="What the model does, and how it scored on six seasons of games it hadn't seen")
     st.markdown("""
-- **Every game is simulated 10,000 times** from the players who dress, so each score, prop and line comes from the
+- **Every game is simulated 10,000 times** from the active players, so each score, prop and line comes from the
   same simulated games and adds up.
 - **True odds** are the model's prices with no bookmaker margin: 50% = +100, 60% = -150, 25% = +300.
 - **No betting odds are used.** Projections come from PLL game data only: who played, how they played, and how
   much (players with few games are pulled toward their position's average).
-- **You can change the inputs**: who dresses, the starting goalie, player ratings and team strength on Lineups;
-  rosters and depth charts for the season on Season overrides.
+- **You can change the inputs**: who plays and where, the starting goalie, and real per-game numbers for any
+  player or team on Lineups; rosters, depth charts, positions and per-game numbers for the season on Season › Teams.
 """)
     with st.expander("Glossary"):
         st.markdown("""
 - **Balanced line**: the half-point line closest to a 50/50 over / under.
 - **oX.5**: the over on that line; o1.5 points = 2 or more points.
 - **True odds**: the American odds equal to the model's probability, with no margin.
-- **Override**: a change you save (lineup, rating, team strength) that every page then uses.
+- **Override**: a change you save (lineup, a player's or team's numbers, team strength) that every page then uses.
 - **Value (PAR)**: goals of margin per game a player adds above a replacement-level player.
 - **BOSS file**: a JSON export of one game's prices for the BOSS Tool.
 """)
@@ -2657,7 +2676,7 @@ def page_model():
         st.markdown("""
 **Game.** The margin is a home edge plus a ridge on each team's recent shot share. The total is the league's
 rolling scoring level adjusted by both teams' recent offence and defence, blended 75/25 with the sum of the
-dressed players' projections. Playoff games run slightly lower (shrunk toward 1 with a 40-game prior).
+active players' projections. Playoff games run slightly lower (shrunk toward 1 with a 40-game prior).
 Team scores are drawn from a correlated simulation; ties go to overtime.
 
 **Players.** Each stat is a recency-weighted average shrunk toward the player's position average by how much
@@ -2668,9 +2687,9 @@ Players' stats are simulated inside each game simulation, so player totals add u
 
 **Specialists.** Saves combine the goalie's save rate with the opponent's projected shots on goal. Faceoff
 wins = the game's draw count (which follows the simulated score) × the specialist's share × his log5 win rate
-against the opponent's dressed specialist.
+against the opponent's active specialist.
 
-**Your inputs.** Lineups (who dresses, the starting goalie), player ratings and team overrides feed
+**Your inputs.** Lineups (who plays and where, the starting goalie) and the numbers you set for players and teams feed
 straight into every page and the BOSS export. No odds are used anywhere in the model.
 """)
     if BACKTEST.exists():

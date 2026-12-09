@@ -48,7 +48,7 @@ def history(P: pd.DataFrame, day: str) -> pd.DataFrame:
 
 
 def form(h: pd.DataFrame, players: pd.DataFrame) -> pd.DataFrame:
-    """Last FORM_N games vs the BASE_N before them, for tonight's skaters. players: Slate projection rows
+    """Last FORM_N games vs the BASE_N before them, for tonight's field players. players: Slate projection rows
     (player_id, Player, Team, Pos, points, goals, shots...)."""
     ids = set(players.player_id)
     x = h[h.player_id.isin(ids) & (h.position != "G")]
