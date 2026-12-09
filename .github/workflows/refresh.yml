@@ -79,11 +79,15 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: python pipeline/run_all.py
 
-      - name: Save pre-game projections
+      - name: Save pre-game projections and fitted models
         if: steps.gate.outputs.run == 'true'
         run: |
+          # snapshot() fits every upcoming game date and saves each fit to data/fits (the app loads
+          # them instead of fitting); today's and the latest game date's fits are saved too, so
+          # off-season and custom-matchup pages open instantly
           python -c "from pll import history; history.snapshot()" \
             || echo "::warning::projection snapshot failed; data still publishes"
+          python pipeline/save_fits.py || echo "::warning::saving extra fits failed"
 
       - name: Pack and validate
         if: steps.gate.outputs.run == 'true'

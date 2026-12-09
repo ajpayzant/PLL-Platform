@@ -93,13 +93,52 @@ FO_POOL_LOG5 = bool(int(os.environ.get("PLL_FOPOOL", "1")))  # FIX 8: log5 centr
 BOTTOM_UP_W = 0.25        # weight of the roster-sum total (0.5 -> 0.25 after the debut-position fix: roster sum adds ~no accuracy, kept for lineup sensitivity)
 
 
+def _grouped_ewm(x: np.ndarray, start: np.ndarray, hl: float, min_periods: int, shift: bool) -> np.ndarray:
+    """pandas ewm(halflife=hl, adjust=True, ignore_na=False).mean() within groups, in one pass over rows
+    already ordered by group (start[i] marks a group's first row). NaN rows add nothing but still age
+    the weights, exactly as pandas does. shift=True gives the value BEFORE each row."""
+    q = 0.5 ** (1.0 / hl)
+    out = np.full(len(x), np.nan)
+    num = den = 0.0
+    cnt = 0
+    for i in range(len(x)):
+        if start[i]:
+            num = den = 0.0
+            cnt = 0
+        if shift and cnt >= min_periods:
+            out[i] = num / den
+        num *= q
+        den *= q
+        v = x[i]
+        if v == v:      # not NaN
+            num += v
+            den += 1.0
+            cnt += 1
+        if not shift and cnt >= min_periods:
+            out[i] = num / den
+    return out
+
+
+def _ewm_grouped(v: pd.Series, key, hl: float, min_periods: int, shift: bool) -> pd.Series:
+    """Grouped EWM keeping v's row order (rows are visited in their current order within each group)."""
+    keys = [key] if not isinstance(key, list) else key
+    kdf = pd.DataFrame({f"k{i}": np.asarray(k) for i, k in enumerate(keys)})
+    codes = kdf.groupby(list(kdf.columns), sort=False, dropna=False).ngroup().to_numpy()
+    order = np.argsort(codes, kind="stable")
+    c = codes[order]
+    start = np.r_[True, c[1:] != c[:-1]]
+    res = np.empty(len(v))
+    res[order] = _grouped_ewm(v.to_numpy(dtype=float)[order], start, hl, min_periods, shift)
+    return pd.Series(res, index=v.index)
+
+
 def _ewm_prior(v: pd.Series, key, hl: float, min_periods: int = 1) -> pd.Series:
-    return v.groupby(key).transform(lambda x: x.shift(1).ewm(halflife=hl, min_periods=min_periods).mean())
+    return _ewm_grouped(v, key, hl, min_periods, shift=True)
 
 
 def _ewm_incl(v: pd.Series, key, hl: float) -> pd.Series:
     """EWM INCLUDING the current row (used for the 'next game' state after the latest game)."""
-    return v.groupby(key).transform(lambda x: x.ewm(halflife=hl, min_periods=1).mean())
+    return _ewm_grouped(v, key, hl, 1, shift=False)
 
 
 # ======================================================================== data
@@ -214,6 +253,33 @@ class PLLModel:
         self._fit_specialists(P, T, g)
         self.fitted = True
         return self
+
+    # ------------------------------------------------------------------ fitted-state cache
+    _DATA_ATTRS = ("g", "T", "P", "_g", "_T", "_P")
+
+    def save_state(self, path) -> None:
+        """Write the fitted state without the game data (~0.5 MB gzipped). The refresh workflow saves one
+        per upcoming game date so the app loads a fit in milliseconds instead of re-fitting."""
+        import gzip
+        import pickle
+        state = {k: v for k, v in vars(self).items() if k not in self._DATA_ATTRS}
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(path, "wb") as f:
+            pickle.dump(state, f, protocol=5)
+
+    @classmethod
+    def load_state(cls, path, data=None, n_sims: Optional[int] = None) -> "PLLModel":
+        """A fitted model from save_state(), re-attached to the game data (the same date cut as the fit)."""
+        import gzip
+        import pickle
+        m = cls(data=data)
+        with gzip.open(path, "rb") as f:
+            m.__dict__.update(pickle.load(f))
+        cut = m.as_of
+        m._g, m._T, m._P = m.g[m.g.date < cut], m.T[m.T.date < cut], m.P[m.P.date < cut]
+        if n_sims:
+            m.n_sims = n_sims
+        return m
 
     # team shot-share / offence / defence state: value BEFORE each game (for training) and AFTER the last
     # game (for projecting the next one)
@@ -377,10 +443,9 @@ class PLLModel:
         last = Pf.sort_values("date").groupby("player_id").tail(1)
         st = last[["player_id", "full_name", "team_id", "pos", "date", "season"]].copy()
         st["n"] = (last.n + 1).clip(upper=PLAYER_N_CAP).to_numpy()
-        for s in STATS:
-            st[f"{s}_e"] = _ewm_incl(P.sort_values(["player_id", "date"])[s], P.sort_values(["player_id", "date"]).player_id,
-                                     PLAYER_HL).groupby(P.sort_values(["player_id", "date"]).player_id).last().reindex(st.player_id).to_numpy()
         Ps = P.sort_values(["player_id", "date"])
+        for s in STATS:
+            st[f"{s}_e"] = _ewm_incl(Ps[s], Ps.player_id, PLAYER_HL).groupby(Ps.player_id).last().reindex(st.player_id).to_numpy()
         for s in MOM_STATS:
             e3 = _ewm_incl(Ps[s], Ps.player_id, 3).groupby(Ps.player_id).last().reindex(st.player_id).to_numpy()
             st[f"{s}_e3"] = np.where(st.n.to_numpy() >= 3, e3, np.nan)
@@ -455,11 +520,15 @@ class PLLModel:
                 home_players: Optional[List[str]] = None, away_players: Optional[List[str]] = None,
                 home_goalie: Optional[str] = None, away_goalie: Optional[str] = None,
                 adjust: Optional[Dict[str, Dict[str, float]]] = None, sims: bool = True,
-                positions: Optional[Dict[str, str]] = None, playoff: bool = False) -> GameProjection:
+                positions: Optional[Dict[str, str]] = None, playoff: bool = False,
+                player_adj: Optional[Dict[str, float]] = None) -> GameProjection:
         """home_players / away_players: player_ids dressing (default: everyone who played for the team in
         its last game). adjust: {team_id: {"off": mult, "def": mult}} manual levers on scores.
         positions: {player_id: pos} for players with no PLL games (gameday / current roster position);
-        defaults to the roster tables, then "M"."""
+        defaults to the roster tables, then "M".
+        player_adj: {player_id: mult} user tweaks to a player's projection (e.g. 0.8 for limited minutes).
+        Applied before the roster is reconciled to the team score, so the team total stays the model's
+        (use `adjust` to move it) and teammates absorb the share."""
         if not self.fitted:
             raise RuntimeError("call fit() first")
         self._positions = positions or {}
@@ -483,6 +552,11 @@ class PLLModel:
         bu_h = self._raw_goalpts
         pa = self._player_means(ap, away, home, None, away_goalie)
         bu_a = self._raw_goalpts
+        for p_ in ph + pa:
+            f = (player_adj or {}).get(p_.player_id)
+            if f is not None and f != 1.0:
+                for s_ in p_.mean:
+                    p_.mean[s_] *= f
         top_total = total
         bu_h, bu_a = bu_h * self._bu_scale, bu_a * self._bu_scale
         if bu_h > 0 and bu_a > 0:

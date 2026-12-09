@@ -78,7 +78,7 @@ def _download(name: str, dest: Path) -> None:
     os.replace(tmp, dest)
 
 
-def _install(remote: dict, before_swap=None) -> None:
+def _install(remote: dict, before_swap=None, duckdb: bool = True) -> None:
     sys.path.insert(0, str(ROOT / "pipeline"))
     try:
         import publish
@@ -91,23 +91,28 @@ def _install(remote: dict, before_swap=None) -> None:
         bundle = Path(tmp) / "bundle.tar"
         _download("bundle.tar", bundle)
         publish.unpack(bundle, DATA)
-    staged = DB_PATH.with_name(DB_PATH.name + ".new")
-    bootstrap_db.bootstrap(force=True, db_path=staged)
-    if before_swap:
-        before_swap()  # close open connections first (Windows cannot replace an open file)
-    os.replace(staged, DB_PATH)
-    LOCAL_MANIFEST.write_text(json.dumps(remote))
+    if duckdb:
+        staged = DB_PATH.with_name(DB_PATH.name + ".new")
+        bootstrap_db.bootstrap(force=True, db_path=staged)
+        if before_swap:
+            before_swap()  # close open connections first (Windows cannot replace an open file)
+        os.replace(staged, DB_PATH)
+    LOCAL_MANIFEST.write_text(json.dumps({**remote, "duckdb": duckdb}))
 
 
-def ensure_data(before_swap=None, force: bool = False) -> bool:
-    """Download the release if it is newer than our copy. Returns True when it installed one."""
+def ensure_data(before_swap=None, force: bool = False, duckdb: bool = True) -> bool:
+    """Download the release if it is newer than our copy. Returns True when it installed one.
+    duckdb=False (the Projections app reads parquet only) skips building the DuckDB file."""
     global _last_check
     if not enabled():
         return False
-    if not force and DB_PATH.exists() and time.time() - _last_check < CHECK_SECONDS:
+
+    def have() -> bool:
+        return DB_PATH.exists() if duckdb else LOCAL_MANIFEST.exists()
+    if not force and have() and time.time() - _last_check < CHECK_SECONDS:
         return False
     with _lock:
-        if not force and DB_PATH.exists() and time.time() - _last_check < CHECK_SECONDS:
+        if not force and have() and time.time() - _last_check < CHECK_SECONDS:
             return False
         _last_check = time.time()
         try:
@@ -115,10 +120,10 @@ def ensure_data(before_swap=None, force: bool = False) -> bool:
         except Exception:
             return False  # offline or no release yet: keep what we have
         local = local_manifest()
-        if DB_PATH.exists() and remote.get("built_at") == local.get("built_at"):
+        if have() and remote.get("built_at") == local.get("built_at"):
             return False
         try:
-            _install(remote, before_swap)
+            _install(remote, before_swap, duckdb=duckdb or DB_PATH.exists())
         except Exception as exc:
             print(f"[cloud] data sync failed, keeping current data: {exc}", file=sys.stderr)
             return False

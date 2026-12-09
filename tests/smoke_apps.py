@@ -58,6 +58,11 @@ def projections() -> None:
     print(f"projections_app.py (date {d})")
     for p in PROJ_PAGES:
         check(p, run("projections_app.py", p, day=d), need_tables=p not in ("history", "lineups"))
+    # tabs only run when opened (lazy tabs): open each one
+    for page, key, labels in (("game", "game_tab", ["Goalies & faceoffs", "Chart", "Projected vs actual", "BOSS export"]),
+                              ("slate", "slate_tab", ["Goalies & faceoffs"])):
+        for lab in labels:
+            check(f"{page} › {lab}", run("projections_app.py", page, day=d, **{key: lab}), need_tables=False)
     # lineup override round trip on a custom matchup; overrides go to a throwaway file
     os.environ["PLL_OVERRIDES_FILE"] = str(Path(tempfile.mkdtemp()) / "pll_lineups.json")
     cm = dict(day=d, **{f"game_{d}": "custom", "c_away": "OUT", "c_home": "WAT"})
@@ -66,18 +71,42 @@ def projections() -> None:
         return float([m.value for m in at.metric if m.label == "Score"][1])
     base = home_score(run("projections_app.py", "game", **cm))
     at = run("projections_app.py", "lineups", **cm)
-    at.slider[2].set_value(1.15)
+    off = [n for n in at.number_input if n.label == "Offence ×"][1]       # home team's form
+    off.set_value(1.15)
     [b for b in at.button if b.label == "Save lineup"][1].click()
     at.run()
+    check("lineups after save", at, need_tables=False)
+    from pll import store
+    saved = store.load().get(f"custom-{d}|WAT") or {}
     up = home_score(run("projections_app.py", "game", **cm))
     at = run("projections_app.py", "lineups", **cm)
     [b for b in at.button if b.label == "Reset to default"][1].click()
     at.run()
     back = home_score(run("projections_app.py", "game", **cm))
-    ok = up > base * 1.08 and abs(back - base) < 0.3
-    print(f"  {'ok  ' if ok else 'FAIL'} lineup override: home {base:.1f} -> {up:.1f} with offence x1.15 -> {back:.1f} after reset")
+    ok = up > base * 1.08 and abs(back - base) < 0.3 and saved.get("off") == 1.15 and len(saved.get("players", [])) >= 17
+    print(f"  {'ok  ' if ok else 'FAIL'} lineup override: home {base:.1f} -> {up:.1f} with offence x1.15 "
+          f"({len(saved.get('players', []))} dressed) -> {back:.1f} after reset")
     if not ok:
         fails.append("lineup override")
+    # per-player tweak (Adj %): same save -> project path the editor uses
+    from pll import live as L
+    from pll import model as M
+    m = M.PLLModel(n_sims=2000).fit(d)
+    h, a = L.default_lineup(m, None, "WAT"), L.default_lineup(m, None, "OUT")
+    gp0 = L.project(m, h, a, d)
+    star = max((p for p in gp0.players if p.team_id == "WAT" and "points" in p.mean), key=lambda p: p.mean["points"])
+    h.adj = {star.player_id: 0.8}
+    L.save_lineup(None, d, h)
+    h2 = L.lineup(m, None, "WAT", d)
+    gp1 = L.project(m, h2, a, d)
+    s0 = star.mean["points"]
+    s1 = next(p for p in gp1.players if p.player_id == star.player_id).mean["points"]
+    ok = h2.adj == {star.player_id: 0.8} and s1 < s0 * 0.9 and abs(gp1.home_scores - gp0.home_scores) < 1e-9
+    print(f"  {'ok  ' if ok else 'FAIL'} player tweak: {star.name} points {s0:.2f} -> {s1:.2f} at 80%, "
+          f"team score unchanged {gp0.home_scores:.2f} -> {gp1.home_scores:.2f}")
+    if not ok:
+        fails.append("player tweak")
+    L.clear_lineup(None, d, "WAT")
 
 
 def analytics() -> None:

@@ -15,6 +15,7 @@ Bundle layout (paths relative to data/):
     reference_tables/current_rosters.csv           team pages roster scrape
     reference_tables/gameday_rosters/*.csv         weekly gameday rosters
     history/*.parquet                              saved pre-game projections (pll/history.py)
+    fits/*.pkl.gz                                  fitted model per upcoming game date (app loads, skips fitting)
     source_data/api_responses/**/*.json.gz         raw API cache (CI restores it so only recent games are re-fetched)
     tables.json                                    {table: schema} for pll/db.py
 
@@ -31,6 +32,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +40,7 @@ DATA = REPO_ROOT / "data"
 CURATED = DATA / "curated_data" / "all_requested_seasons"
 REFERENCE = DATA / "reference_tables"
 HISTORY = DATA / "history"
+FITS = DATA / "fits"
 API_CACHE = DATA / "source_data" / "api_responses"   # raw responses: lets CI skip re-fetching settled games
 DB_PATH = DATA / "analytics_database" / "pll_warehouse.duckdb"
 TABLES_JSON = DATA / "tables.json"
@@ -157,6 +160,8 @@ def pack() -> Path:
         files += sorted(p for p in REFERENCE.rglob("*.csv"))
     if HISTORY.exists():
         files += sorted(HISTORY.glob("*.parquet"))
+    if FITS.exists():     # derived from the data: left out of the content digest (non-parquet/csv)
+        files += sorted(FITS.glob("*.pkl.gz"))
     if API_CACHE.exists():
         files += sorted(API_CACHE.rglob("*.json.gz"))
     files.append(TABLES_JSON)
@@ -192,10 +197,21 @@ def unpack(bundle: Path, dest: Path = DATA) -> None:
             target = (dest / m.name).resolve()
             if not str(target).startswith(str(dest.resolve())) or not (m.isfile() or m.isdir()):
                 raise RuntimeError(f"refusing unsafe bundle member {m.name}")
+        names = [m.name for m in tar.getmembers() if m.isfile()]
+        if (dest / "fits").exists():      # fits belong to the data they were made from: replace, don't merge
+            for f in (dest / "fits").glob("fit_*.pkl.gz"):
+                f.unlink()
         try:
             tar.extractall(dest, filter="data")
         except TypeError:  # Python < 3.12
             tar.extractall(dest)
+    # members carry mtime 0 (reproducible bundles); stamp them now so caches keyed on file times refresh
+    now = time.time()
+    for n in names:
+        try:
+            os.utime(dest / n, (now, now))
+        except OSError:
+            pass
     print(f"Unpacked {bundle} into {dest}")
 
 

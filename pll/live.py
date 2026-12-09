@@ -99,6 +99,7 @@ class Lineup:
     dfn: float = 1.0
     source: str = "last game"        # gameday roster | last game | override
     removed: Dict[str, str] = field(default_factory=dict)   # id -> reason, for the UI
+    adj: Dict[str, float] = field(default_factory=dict)     # id -> projection multiplier (user tweak)
 
 
 def default_lineup(model: M.PLLModel, game_id: Optional[str], team_id: str) -> Lineup:
@@ -116,7 +117,8 @@ def lineup(model: M.PLLModel, game_id: Optional[str], team_id: str, date: str) -
     o = store.get(key_game, team_id)
     if o:
         return Lineup(team_id, list(o.get("players") or []), o.get("goalie"), dict(o.get("positions") or {}),
-                      float(o.get("off", 1.0)), float(o.get("def", 1.0)), source="override")
+                      float(o.get("off", 1.0)), float(o.get("def", 1.0)), source="override",
+                      adj={k: float(v) for k, v in (o.get("adj") or {}).items()})
     return default_lineup(model, game_id, team_id)
 
 
@@ -125,7 +127,8 @@ def save_lineup(game_id: Optional[str], date: str, lu: Optional[Lineup]) -> None
     if lu is None:
         return
     store.put(key_game, lu.team_id, {"date": date, "players": lu.players, "goalie": lu.goalie,
-                                     "positions": lu.positions, "off": lu.off, "def": lu.dfn})
+                                     "positions": lu.positions, "off": lu.off, "def": lu.dfn,
+                                     "adj": {k: v for k, v in lu.adj.items() if v != 1.0}})
 
 
 def clear_lineup(game_id: Optional[str], date: str, team_id: str) -> None:
@@ -157,10 +160,12 @@ def project(model: M.PLLModel, home: Lineup, away: Lineup, date: str, playoff: b
     if n_sims:
         model.n_sims = n_sims
     pos = {**home.positions, **away.positions}
-    tbl = player_table(model).set_index("player_id")
-    for p in home.players + away.players:            # roster position for players with no PLL games
-        if p not in pos and p not in model._pstate.index and p in tbl.index:
-            pos[p] = tbl.loc[p, "pos"]
+    new = [p for p in home.players + away.players if p not in pos and p not in model._pstate.index]
+    if new:                                           # roster position for players with no PLL games
+        tbl = player_table(model).set_index("player_id")
+        for p in new:
+            if p in tbl.index:
+                pos[p] = tbl.loc[p, "pos"]
     adjust = {home.team_id: {"off": home.off, "def": home.dfn}, away.team_id: {"off": away.off, "def": away.dfn}}
     return model.project(home.team_id, away.team_id, date, home.players, away.players, home.goalie, away.goalie,
-                         adjust=adjust, positions=pos, playoff=playoff)
+                         adjust=adjust, positions=pos, playoff=playoff, player_adj={**home.adj, **away.adj})

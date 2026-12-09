@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from pll import fits
 from pll import live as L
 from pll import model as M
 from pll import pricing as PR
@@ -42,9 +43,10 @@ def snapshot(days: int = 8, n_sims: int = 10000, today: dt.date | None = None) -
         return 0
     taken = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
     data = M.load_data()
+    fits.clear()
     gr, pr = [], []
     for g in up.itertuples():
-        m = M.PLLModel(data=data, n_sims=n_sims).fit(g.date)
+        m = fits.get(g.date, data, n_sims)     # fits and saves the date once (the app loads the saved fit)
         h = L.lineup(m, g.game_id, g.home_team_id, g.date)
         a = L.lineup(m, g.game_id, g.away_team_id, g.date)
         gp = L.project(m, h, a, g.date, playoff=g.competition_type == "post")
