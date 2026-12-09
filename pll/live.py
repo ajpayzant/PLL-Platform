@@ -1,0 +1,185 @@
+"""App-facing layer over pll.model: games, default lineups, overrides, projections.
+
+Default lineup for a team in an upcoming game, in order of trust:
+  1. the PLL gameday roster for that game (published before games; data/reference_tables/gameday_rosters)
+  2. the team's most recent dressed lineup, minus players the current roster lists as Out / IR
+     (data/reference_tables/current_rosters.csv)
+The user can then override players, starting goalie and offence/defence levers (pll.store).
+"""
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional
+
+import pandas as pd
+
+from pll import model as M
+from pll import store
+
+ROOT = Path(__file__).resolve().parents[1]
+REF = ROOT / "data" / "reference_tables"
+TEAMS = {"ARC": "Archers", "ATL": "Atlas", "CAN": "Cannons", "CHA": "Chaos", "OUT": "Outlaws",
+         "RED": "Redwoods", "WAT": "Waterdogs", "WHP": "Whipsnakes"}
+OUT_STATUSES = {"O", "IR", "D"}     # current-roster injury codes treated as not dressing (Q stays in)
+
+
+def team_name(tid: str) -> str:
+    return TEAMS.get(tid, tid)
+
+
+def pid(x) -> str:
+    """Stats-API player ids are 6-digit strings; roster scrapes drop the leading zeros."""
+    try:
+        return str(int(float(x))).zfill(6)
+    except (TypeError, ValueError):
+        return str(x)
+
+
+# ---------------------------------------------------------------- schedule
+def schedule() -> pd.DataFrame:
+    s = pd.read_parquet(M.DATA / "game_schedule_all.parquet")
+    s = s.rename(columns={"event_id": "game_id"})
+    s["start"] = pd.to_datetime(s.game_date_guess, utc=True)
+    s["date"] = s.start.dt.tz_convert("America/New_York").dt.date.astype(str)
+    s["final"] = s.event_status_label.eq("final") & s.home_score.notna()
+    return s[["game_id", "season", "competition_type", "round_label", "official_week", "date", "start", "venue",
+              "location", "home_team_id", "away_team_id", "home_score", "away_score", "final"]].sort_values("start")
+
+
+def upcoming(days: int = 10, today: Optional[dt.date] = None) -> pd.DataFrame:
+    today = today or dt.date.today()
+    s = schedule()
+    d = pd.to_datetime(s.date).dt.date
+    return s[(~s.final) & (d >= today) & (d <= today + dt.timedelta(days=days))]
+
+
+# ---------------------------------------------------------------- rosters
+def _gameday(game_id: str, team_id: str) -> List[str]:
+    gd = REF / "gameday_rosters"
+    if not gd.exists():
+        return []
+    for f in sorted(gd.glob("gameday_*_week*.csv"), reverse=True):
+        try:
+            g = pd.read_csv(f, dtype=str)
+        except Exception:
+            continue
+        g = g[(g.game_id == game_id) & (g.team_id == team_id)]
+        if "is_active" in g:
+            g = g[g.is_active.str.lower().ne("false")]
+        if len(g):
+            return [pid(x) for x in g.player_id]
+    return []
+
+
+def current_roster() -> pd.DataFrame:
+    f = REF / "current_rosters.csv"
+    if not f.exists():
+        return pd.DataFrame(columns=["player_id", "name", "team_id", "pos", "injury", "injury_note"])
+    c = pd.read_csv(f)
+    return pd.DataFrame({"player_id": c.Official_ID.map(pid), "name": c.Player, "team_id": c.Team_ID,
+                         "pos": c.Position, "injury": c.Injury_Status.fillna("H"),
+                         "injury_note": c.Injury_Description.fillna("")})
+
+
+def injured() -> Dict[str, str]:
+    c = current_roster()
+    c = c[c.injury.isin(OUT_STATUSES)]
+    return dict(zip(c.player_id, c.injury))
+
+
+@dataclass
+class Lineup:
+    team_id: str
+    players: List[str]
+    goalie: Optional[str] = None
+    positions: Dict[str, str] = field(default_factory=dict)
+    off: float = 1.0
+    dfn: float = 1.0
+    source: str = "last game"        # gameday roster | last game | override
+    removed: Dict[str, str] = field(default_factory=dict)   # id -> reason, for the UI
+
+
+def default_lineup(model: M.PLLModel, game_id: Optional[str], team_id: str) -> Lineup:
+    gd = _gameday(game_id, team_id) if game_id else []
+    if gd:
+        return Lineup(team_id, gd, source="gameday roster")
+    last = model._last_lineup(team_id)
+    inj = injured()
+    removed = {p: f"injury: {inj[p]}" for p in last if p in inj}
+    return Lineup(team_id, [p for p in last if p not in inj], source="last game", removed=removed)
+
+
+def lineup(model: M.PLLModel, game_id: Optional[str], team_id: str, date: str) -> Lineup:
+    key_game = game_id or f"custom-{date}"
+    o = store.get(key_game, team_id)
+    if o:
+        return Lineup(team_id, list(o.get("players") or []), o.get("goalie"), dict(o.get("positions") or {}),
+                      float(o.get("off", 1.0)), float(o.get("def", 1.0)), source="override")
+    return default_lineup(model, game_id, team_id)
+
+
+def save_lineup(game_id: Optional[str], date: str, lu: Optional[Lineup]) -> None:
+    key_game = game_id or f"custom-{date}"
+    if lu is None:
+        return
+    store.put(key_game, lu.team_id, {"date": date, "players": lu.players, "goalie": lu.goalie,
+                                     "positions": lu.positions, "off": lu.off, "def": lu.dfn})
+
+
+def clear_lineup(game_id: Optional[str], date: str, team_id: str) -> None:
+    store.put(game_id or f"custom-{date}", team_id, None)
+
+
+# ---------------------------------------------------------------- players
+def player_table(model: M.PLLModel) -> pd.DataFrame:
+    """Everyone the model knows plus current-roster players with no PLL games (for lineup pickers)."""
+    st = model._pstate.reset_index()[["player_id", "full_name", "team_id", "pos", "date"]]
+    st = st.rename(columns={"full_name": "name", "date": "last_game"})
+    cr = current_roster()
+    new = cr[~cr.player_id.isin(st.player_id)][["player_id", "name", "team_id", "pos"]]
+    out = pd.concat([st, new.assign(last_game=pd.NaT)], ignore_index=True)
+    cur = dict(zip(cr.player_id, cr.team_id))
+    out["current_team"] = out.player_id.map(cur).fillna(out.team_id)
+    out["injury"] = out.player_id.map(dict(zip(cr.player_id, cr.injury))).fillna("")
+    return out
+
+
+def names(model: M.PLLModel) -> Dict[str, str]:
+    t = player_table(model)
+    return dict(zip(t.player_id, t.name))
+
+
+# ---------------------------------------------------------------- projection
+def project(model: M.PLLModel, home: Lineup, away: Lineup, date: str, playoff: bool = False,
+            n_sims: Optional[int] = None) -> M.GameProjection:
+    if n_sims:
+        model.n_sims = n_sims
+    pos = {**home.positions, **away.positions}
+    tbl = player_table(model).set_index("player_id")
+    for p in home.players + away.players:            # roster position for players with no PLL games
+        if p not in pos and p not in model._pstate.index and p in tbl.index:
+            pos[p] = tbl.loc[p, "pos"]
+    adjust = {home.team_id: {"off": home.off, "def": home.dfn}, away.team_id: {"off": away.off, "def": away.dfn}}
+    return model.project(home.team_id, away.team_id, date, home.players, away.players, home.goalie, away.goalie,
+                         adjust=adjust, positions=pos, playoff=playoff)
+
+
+PROP_STATS = ["points", "goals", "assists", "shots", "shots_on_goal", "two_point_goals", "ground_balls",
+              "caused_turnovers", "turnovers", "saves", "faceoffs_won"]
+
+
+def props_frame(gp: M.GameProjection, nm: Dict[str, str]) -> pd.DataFrame:
+    rows = []
+    for p in gp.players:
+        r = {"player_id": p.player_id, "Player": nm.get(p.player_id, p.name), "Team": p.team_id, "Pos": p.pos}
+        for s in PROP_STATS:
+            if s in p.mean:
+                r[s] = p.mean[s]
+        rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def prob_at_least(gp: M.GameProjection, stat: str, k: int) -> Dict[str, float]:
+    return {p.player_id: float((p.dist[stat] >= k).mean()) for p in gp.players if stat in p.dist}

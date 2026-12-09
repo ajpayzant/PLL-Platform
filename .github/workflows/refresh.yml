@@ -1,0 +1,114 @@
+name: Refresh PLL data
+
+# The single PLL data pipeline. Scrapes the stats API (box scores, schedule, play-by-play),
+# the team roster pages and the gameday rosters, builds the warehouse, saves pre-game
+# projections for the next week's games (pll/history.py), validates the build against the
+# live release, and publishes it to this repo's release tagged `data`. Both Streamlit apps
+# download that release (pll/cloud.py). Nothing is committed back to git.
+#
+# Schedules fire all year; pipeline/season_gate.py lets them build only in season
+# (a game within 3 days back / 7 days ahead) plus one Monday build off season.
+# Run by hand any time: Actions -> Refresh PLL data -> Run workflow.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "pipeline/**"
+      - "pll/model.py"
+      - "pll/history.py"
+      - ".github/workflows/refresh.yml"
+      - "requirements.txt"
+  schedule:
+    - cron: "0 12 * * *"      # daily 8am ET: finished games, stat corrections
+    - cron: "0 16 * * 4,5,6"  # Thu-Sat noon ET: gameday rosters
+    - cron: "0 21 * * 4,5,6"  # Thu-Sat 5pm ET: gameday rosters
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pll-data
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: "1"
+      GH_TOKEN: ${{ github.token }}
+      PLL_BEARER_TOKEN: ${{ secrets.PLL_BEARER_TOKEN }}
+      PLL_COMPETITION_TYPE: regular
+      PLL_POSTSEASON_TYPES: post
+      PLL_DATA_SYNC: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Download the live release
+        run: |
+          mkdir -p prev
+          gh release download data -p bundle.tar -p manifest.json -D prev || echo "No release yet"
+
+      - name: Season gate
+        id: gate
+        run: python pipeline/season_gate.py prev/bundle.tar
+
+      - name: Restore last build (API cache, roster history, saved projections)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          if [ -f prev/bundle.tar ]; then
+            python pipeline/publish.py unpack prev/bundle.tar
+          else
+            echo "::warning::no previous release; this run builds every season from the API"
+          fi
+
+      - name: Re-fetch recent games (PLL stat corrections land in the days after a game)
+        if: steps.gate.outputs.run == 'true'
+        run: python pipeline/expire_recent_cache.py --days 10
+
+      - name: Build data (warehouse, play-by-play, reference tables, rosters)
+        if: steps.gate.outputs.run == 'true'
+        run: python pipeline/run_all.py
+
+      - name: Save pre-game projections
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          python -c "from pll import history; history.snapshot()" \
+            || echo "::warning::projection snapshot failed; data still publishes"
+
+      - name: Pack and validate
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          python pipeline/publish.py pack
+          python pipeline/publish.py validate --previous prev/manifest.json
+
+      - name: Publish to the data release
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          if [ -f prev/manifest.json ] && python -c "import json,sys; sys.exit(0 if json.load(open('dist/manifest.json'))['unchanged'] else 1)"; then
+            echo "Content unchanged; release left as is."
+            exit 0
+          fi
+          gh release view data > /dev/null 2>&1 || \
+            gh release create data --title "PLL data" --notes "Written by the Refresh PLL data workflow; read by both apps. Do not edit."
+          # bundle first, manifest last, so an app never sees a manifest that points ahead of its bundle
+          gh release upload data dist/bundle.tar --clobber
+          gh release upload data dist/manifest.json --clobber
+
+      - name: Upload the build's quality checks
+        if: always() && steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-checks
+          path: data/quality_checks/
+          retention-days: 30
+          if-no-files-found: ignore

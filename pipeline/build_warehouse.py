@@ -124,7 +124,7 @@ print("Run check dir:", RUN_CHECK_DIR)
 # -----------------------------
 # Main config
 # -----------------------------
-TARGET_SEASONS = env_int_list("PLL_TARGET_SEASONS", [2022, 2023, 2024, 2025, 2026])
+TARGET_SEASONS = env_int_list("PLL_TARGET_SEASONS", list(range(2019, dt.date.today().year + 1)))   # 2019 = first PLL season
 COMPETITION_TYPE = os.getenv("PLL_COMPETITION_TYPE", "regular").strip().lower()
 
 # -----------------------------
@@ -198,12 +198,17 @@ def record_observed_segment(year, segment):
 SEGMENT_SCOPES = ("regular", "all", "playoffs")
 SCOPE_SUFFIX = {"regular": "", "all": "_all", "playoffs": "_playoffs"}
 
+# Completed seasons' regular-season game counts guard against a partial scrape replacing a full one.
+# Add each season here once it finishes; the current season stays None (schedule-aware).
 EXPECTED_REGULAR_GAMES = {
+    2019: 30,
+    2020: 20,     # championship-series bubble
+    2021: 36,
     2022: 40,
     2023: 40,
     2024: 40,
     2025: 40,
-    2026: None,   # ongoing / schedule-aware
+    2026: 48,
 }
 
 PLL_STATS_SITE = "https://stats.premierlacrosseleague.com"

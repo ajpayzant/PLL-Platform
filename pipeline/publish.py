@@ -1,20 +1,22 @@
 """Pack the warehouse into the `data` release bundle, and unpack it again.
 
-This repo is the single home for PLL data. CI (.github/workflows/update-pll-data.yml)
+This repo is the single home for PLL data. CI (.github/workflows/refresh.yml)
 scrapes the API, builds the warehouse, then runs:
 
-    python scripts/publish.py pack       # -> dist/bundle.tar + dist/manifest.json
-    python scripts/publish.py validate   # compare with the release currently live
+    python pipeline/publish.py pack       # -> dist/bundle.tar + dist/manifest.json
+    python pipeline/publish.py validate   # compare with the release currently live
 
 and uploads both files to the release tagged `data`. Both apps download it:
-PLL_Analytics (shared/cloud.py) and PLL-Projections (cloud.py). Nothing under data/
+the Projections and Analytics apps (pll/cloud.py). Nothing under data/
 is committed any more, so the repo does not grow with each build.
 
 Bundle layout (paths relative to data/):
     curated_data/all_requested_seasons/*.parquet   every warehouse table
     reference_tables/current_rosters.csv           team pages roster scrape
     reference_tables/gameday_rosters/*.csv         weekly gameday rosters
-    tables.json                                    {table: schema} for bootstrap_db.py
+    history/*.parquet                              saved pre-game projections (pll/history.py)
+    source_data/api_responses/**/*.json.gz         raw API cache (CI restores it so only recent games are re-fetched)
+    tables.json                                    {table: schema} for pll/db.py
 
 manifest.json is uploaded last, so an app never sees a manifest that points ahead
 of its bundle.
@@ -35,6 +37,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA = REPO_ROOT / "data"
 CURATED = DATA / "curated_data" / "all_requested_seasons"
 REFERENCE = DATA / "reference_tables"
+HISTORY = DATA / "history"
+API_CACHE = DATA / "source_data" / "api_responses"   # raw responses: lets CI skip re-fetching settled games
 DB_PATH = DATA / "analytics_database" / "pll_warehouse.duckdb"
 TABLES_JSON = DATA / "tables.json"
 DIST = REPO_ROOT / "dist"
@@ -140,7 +144,7 @@ def _content_digest(files: list[Path], schema_of: dict) -> str:
 
 def pack() -> Path:
     if not CURATED.exists():
-        sys.exit(f"{CURATED} does not exist; run scripts/build_warehouse.py first")
+        sys.exit(f"{CURATED} does not exist; run pipeline/run_all.py first")
     if DB_PATH.exists():
         schema_of = write_tables_json()
     elif TABLES_JSON.exists():
@@ -151,6 +155,10 @@ def pack() -> Path:
     files = sorted(CURATED.glob("*.parquet"))
     if REFERENCE.exists():
         files += sorted(p for p in REFERENCE.rglob("*.csv"))
+    if HISTORY.exists():
+        files += sorted(HISTORY.glob("*.parquet"))
+    if API_CACHE.exists():
+        files += sorted(API_CACHE.rglob("*.json.gz"))
     files.append(TABLES_JSON)
 
     DIST.mkdir(exist_ok=True)
