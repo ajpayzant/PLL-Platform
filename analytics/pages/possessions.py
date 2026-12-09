@@ -135,8 +135,8 @@ if shoot_tab.open:
             lambda d: d.shot_points[d.is_goal].sum() / len(d) if len(d) else None, include_groups=False)
         bt = bt.unstack(col)
         bt.columns = [str(c) for c in bt.columns]
-        st.dataframe(bt.style.format("{:.3f}", na_rep="").background_gradient(cmap="RdYlGn", axis=0),
-                     width="stretch")
+        st.dataframe(bt, width="stretch",
+                     column_config={c: st.column_config.NumberColumn(format="%.3f") for c in bt.columns})
 
 if shooter_tab.open:
     with shooter_tab:
