@@ -1,0 +1,57 @@
+name: Tests
+
+# Lint, model invariants and a headless render of every page of both apps, against the
+# published data release. Runs on every push and pull request that touches code.
+on:
+  push:
+    paths-ignore: ["**.md", "research/results/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt ruff
+
+      - name: Lint
+        run: ruff check --select F,E9 .
+
+      - name: Fetch the data release
+        id: data
+        run: |
+          if gh release download data -p bundle.tar -p manifest.json -D prev; then
+            python pipeline/publish.py unpack prev/bundle.tar
+            python -m pll.db
+            cp prev/manifest.json data/manifest.json
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::no data release yet; data-dependent tests skipped"
+          fi
+
+      - name: Model invariants
+        if: steps.data.outputs.ok == 'true'
+        run: python tests/check_model.py
+
+      - name: Table scopes
+        if: steps.data.outputs.ok == 'true'
+        run: python tests/check_segment_scopes.py
+
+      - name: Render every page of both apps
+        if: steps.data.outputs.ok == 'true'
+        run: python tests/smoke_apps.py
