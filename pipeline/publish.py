@@ -142,6 +142,12 @@ def _content_digest(files: list[Path], schema_of: dict) -> str:
         digest.update(fp.name.encode())
         digest.update(",".join(map(str, df.columns)).encode())
         digest.update(pd.util.hash_pandas_object(df.astype(str), index=False).values.tobytes())
+    # saved model fits: their bytes vary run to run, so hash which dates exist and the model code
+    # they came from (a model change or a new upcoming date is a real change for the app)
+    fit_dates = sorted(fp.name for fp in files if fp.suffix == ".gz" and fp.parent.name == "fits")
+    if fit_dates:
+        digest.update(",".join(fit_dates).encode())
+        digest.update((REPO_ROOT / "pll" / "model.py").read_bytes())
     return digest.hexdigest()
 
 
