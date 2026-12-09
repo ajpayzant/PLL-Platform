@@ -24,7 +24,7 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from pll import live as L  # noqa: E402
 
-PROJ_PAGES = ["slate", "game", "props", "lineups", "trends", "standings", "playoffs", "season", "season_overrides",
+PROJ_PAGES = ["slate", "game", "props", "lineups", "player", "trends", "standings", "playoffs", "season", "season_overrides",
               "history", "model"]
 AN_PAGES = ["home", "league", "schedule", "game", "leaderboards", "teams", "styles", "possessions", "compare_teams",
             "matchup", "ratings", "players", "assists", "specialists", "compare_players", "guide", "rankings", "qa"]

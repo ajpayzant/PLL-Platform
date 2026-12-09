@@ -244,6 +244,7 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
       depth:  {team: [player_ids]} who dresses every remaining game (else the default lineup / depth chart)
       games:  {player_id: share of his team's remaining games he plays, 0-1}
       rating: {player_id: multiplier on his projection}
+      starts: {team: {goalie_id: share of remaining starts}} (default: the dressed goalie starts every game)
     lineups / levers: older arguments, same as depth / team margin."""
     ov = dict(overrides or {})
     team_ov = {t: dict(v) for t, v in (ov.get("team") or {}).items()}
@@ -272,9 +273,41 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
     rows, pmeans = [], []
     cache = {}
 
-    def _proj(h, a, d, hp, ap):
-        gp = model.project(h, a, d, home_players=hp, away_players=ap, sims=False, player_adj=rating)
+    # goalie starts: {team: {goalie: share}}. Each game is projected once per starting-goalie pair and the
+    # results blended by share, so a split moves both the goalies' saves and the goals the team allows.
+    starts = {}
+    pos_of_all = dict(zip(tbl.player_id, tbl.pos))
+    for t, sp_ in (ov.get("starts") or {}).items():
+        sp_ = {g: float(v) for g, v in (sp_ or {}).items() if float(v) > 0 and moves.get(g, t) == t}
+        tot = sum(sp_.values())
+        if t in lu and tot > 0:
+            starts[t] = {g: v / tot for g, v in sp_.items()}
+            lu[t] = [p for p in lu[t] if pos_of_all.get(p) != "G" or p in starts[t]] + \
+                [g for g in starts[t] if g not in lu[t]]
+
+    def _proj1(h, a, d, hp, ap, hg, ag):
+        gp = model.project(h, a, d, home_players=hp, away_players=ap, home_goalie=hg, away_goalie=ag, sims=False,
+                           player_adj=rating)
         return gp.home_scores, gp.away_scores, [(p.player_id, p.team_id, p.pos, dict(p.mean)) for p in gp.players]
+
+    def _proj(h, a, d, hp, ap):
+        hs = list(starts.get(h, {None: 1.0}).items())
+        as_ = list(starts.get(a, {None: 1.0}).items())
+        if len(hs) == 1 and len(as_) == 1:
+            return _proj1(h, a, d, hp, ap, hs[0][0], as_[0][0])
+        mh = ma = 0.0
+        acc: dict = {}
+        for hg, wh in hs:
+            for ag, wa in as_:
+                w = wh * wa
+                sh, sa, pl = _proj1(h, a, d, hp, ap, hg, ag)
+                mh, ma = mh + w * sh, ma + w * sa
+                for pid, tid, pos, mean in pl:
+                    k = (pid, tid, pos)
+                    cur = acc.setdefault(k, {})
+                    for s, v in mean.items():
+                        cur[s] = cur.get(s, 0.0) + w * v
+        return mh, ma, [(pid, tid, pos, m_) for (pid, tid, pos), m_ in acc.items()]
 
     for r in rem.itertuples():
         key = (r.home_team_id, r.away_team_id)
@@ -443,7 +476,9 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
     if len(pm):
         pr = pm.pivot_table(index=["player_id"], columns="stat", values="v", aggfunc="sum").add_prefix("r_")
         g_left = pm.drop_duplicates(["player_id", "team"]).groupby("player_id").team.first()
-        pr["games_left"] = pd.Series({p: left.get(t, 0) * games_f.get(p, 1.0) for p, t in g_left.items()})
+        st_share = {g: v for sp_ in starts.values() for g, v in sp_.items()}
+        pr["games_left"] = pd.Series({p: left.get(t, 0) * games_f.get(p, 1.0) * st_share.get(p, 1.0)
+                                      for p, t in g_left.items()})
         pr["team"] = g_left
         pr["pos"] = pm.drop_duplicates("player_id").set_index("player_id").pos
     else:

@@ -4,7 +4,7 @@ One repo for Premier Lacrosse League data, the projection model and two Streamli
 
 | App | Entry | What it is |
 |---|---|---|
-| **PLL Projections** | `projections_app.py` | Game and player projections for upcoming games: fair moneyline / spread / total, every player prop with fair prices, lineups with player and team ratings, BOSS Tool export, Trends (form, streaks, hit rates, matchups, milestones), Season pages (Standings, Playoffs, Player totals, Season overrides: rest-of-season or next-season standings, playoff and title odds, player totals and leader odds, roster / depth chart / team strength overrides), graded history. |
+| **PLL Projections** | `projections_app.py` | Game and player projections for upcoming games: true-odds moneyline / spread / total, every player prop with true odds (balanced oX.5 lines), lineups with player and team ratings, BOSS Tool export, Trends (form, streaks, hit rates, matchups, milestones), Season pages (Standings, Playoffs, Player totals, Teams: rest-of-season or next-season standings, playoff and title odds, player totals and leader odds, roster / depth chart / team strength overrides), graded history. |
 | **PLL Analytics** | `analytics_app.py` | Stats-only reference, no projections. League (schedule, Game centre with score flow and runs, leaderboards), Teams (profiles, styles, Possessions & shooting, matchup history), Players (PAR ratings, profiles, Assist network, goalies & faceoffs, comparisons). Use it alongside the Projections app when deciding on overrides. |
 
 Both apps read the same data: a warehouse built by GitHub Actions and published to this repo's
@@ -13,7 +13,7 @@ release tagged `data`. Nothing under `data/` is committed.
 ```
 pipeline/     scrape the PLL stats API + roster pages, build the warehouse, publish the release
 pll/          model.py (projection engine), live.py (schedule, default lineups, overrides),
-              pricing.py + boss.py (fair prices, BOSS export), history.py (saved projections + grading),
+              pricing.py + boss.py (true odds, BOSS export), history.py (saved projections + grading),
               store.py (saved lineups), cloud.py + db.py (data release sync, DuckDB), ui.py (shared look)
 analytics/    the Analytics app's pages and query / metric library (analytics/pbp.py: play-by-play + ratings loaders)
 pll/season.py   season simulation: standings, 2025+ playoff format, player season totals
@@ -64,7 +64,7 @@ turnovers and 2-point goals, which are within 0.006 of it.
   with win %, projected FOW and balanced lines).
 - **Game**: one game in depth; alternate lines; projected vs actual once final; **BOSS export**;
   an Edit lineup tab with the same team / player overrides as Lineups.
-- **Props**: one stat across the slate with balanced line, fair over / under and the X+ ladder.
+- **Props**: one stat across the slate with balanced line, true over / under odds and every oX.5 line.
 - **Lineups**: who dresses, the starting goalie; team overrides (offence, defence, margin, pace,
   faceoff win %, save %) and player overrides (overall, scoring, shots, GB & CT, FO / saves). A saved
   lineup drives every page and the BOSS file. Default lineup = the PLL gameday roster when published,
@@ -78,7 +78,7 @@ turnovers and 2-point goals, which are within 0.006 of it.
   strength for the regular season and playoffs), saved per season. Off season, team strength also
   moves with roster turnover since last season.
 - **History**: the pre-game projections the refresh workflow saved, graded against results.
-- The sidebar shows chances as percent or fair American odds; "Custom matchup" projects any
+- The sidebar shows chances as percent or true (no-margin) American odds; "Custom matchup" projects any
   pairing on any date (useful off season).
 
 ## Data refresh (GitHub Actions)
