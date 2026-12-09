@@ -61,18 +61,6 @@ h3 {font-size: 1.05rem !important; font-weight: 650 !important;}
 .card table.gl td {white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:3px 0 3px 4px;}
 .card table.gl td:first-child {padding-left:0;}
 .card table.gl tr.h td {font-size:.74rem; overflow:visible; text-overflow:clip; border-bottom:1px solid var(--line2);}
-.leaders {display:grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap:12px; margin: 6px 0 16px;}
-.lcard {border:1px solid var(--line); border-radius:12px; background:var(--card); padding:14px 14px 12px; text-align:center;}
-.lcard .rk {font-size:.7rem; font-weight:650; color:var(--acc); letter-spacing:.08em; text-transform:uppercase;}
-.lcard .nm {font-size:1.02rem; font-weight:650; color:var(--ink); margin-top:2px; line-height:1.25;}
-.lcard .mt {font-size:.8rem; color:var(--ink2); margin-top:1px;}
-.lcard .big {font-size:2.1rem; font-weight:700; color:var(--ink); line-height:1.1; margin-top:8px; font-variant-numeric: tabular-nums;}
-.lcard .unit {font-size:.78rem; color:var(--ink2); text-transform:uppercase; letter-spacing:.05em;}
-.lcard .lines {display:flex; justify-content:center; gap:6px; margin-top:10px; flex-wrap:wrap;}
-.lcard .ln {background:var(--surf); border-radius:8px; padding:4px 8px; min-width:54px;}
-.lcard .ln .k {display:block; font-size:.68rem; color:var(--ink2);}
-.lcard .ln .v {display:block; font-size:.9rem; font-weight:650; color:var(--ink); font-variant-numeric: tabular-nums;}
-.lcard .ft {font-size:.76rem; color:var(--ink2); margin-top:9px; border-top:1px solid var(--line2); padding-top:7px;}
 </style>
 """
 
@@ -108,20 +96,6 @@ def header(title: str, sub: str = "", kicker: str = "", meta: str = ""):
         f'<div class="hdr"><div>{f"<div class=kicker>{html.escape(kicker)}</div>" if kicker else ""}'
         f'<div class="ttl">{html.escape(title)}</div>{f"<div class=sub>{sub}</div>" if sub else ""}</div>'
         f'<div class="meta">{meta}</div></div>', unsafe_allow_html=True)
-
-
-def leader_cards(cards: list[dict]):
-    """Centred leader cards: rank, name, matchup, big number + unit, a row of line chances, a footer.
-    cards: {rank, name, meta, value, unit, lines: [(label, value)], foot}."""
-    out = []
-    for c in cards:
-        ln = "".join(f'<div class="ln"><span class="k">{html.escape(k)}</span><span class="v">{html.escape(v)}</span></div>'
-                     for k, v in c.get("lines", []))
-        out.append(f'<div class="lcard"><div class="rk">{html.escape(c.get("rank", ""))}</div>'
-                   f'<div class="nm">{html.escape(c["name"])}</div><div class="mt">{html.escape(c.get("meta", ""))}</div>'
-                   f'<div class="big">{html.escape(c["value"])}</div><div class="unit">{html.escape(c.get("unit", ""))}</div>'
-                   f'<div class="lines">{ln}</div><div class="ft">{html.escape(c.get("foot", ""))}</div></div>')
-    st.markdown(f'<div class="leaders">{"".join(out)}</div>', unsafe_allow_html=True)
 
 
 def pill(text: str, kind: str = "") -> str:

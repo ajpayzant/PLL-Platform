@@ -164,22 +164,3 @@ def project(model: M.PLLModel, home: Lineup, away: Lineup, date: str, playoff: b
     adjust = {home.team_id: {"off": home.off, "def": home.dfn}, away.team_id: {"off": away.off, "def": away.dfn}}
     return model.project(home.team_id, away.team_id, date, home.players, away.players, home.goalie, away.goalie,
                          adjust=adjust, positions=pos, playoff=playoff)
-
-
-PROP_STATS = ["points", "goals", "assists", "shots", "shots_on_goal", "two_point_goals", "ground_balls",
-              "caused_turnovers", "turnovers", "saves", "faceoffs_won"]
-
-
-def props_frame(gp: M.GameProjection, nm: Dict[str, str]) -> pd.DataFrame:
-    rows = []
-    for p in gp.players:
-        r = {"player_id": p.player_id, "Player": nm.get(p.player_id, p.name), "Team": p.team_id, "Pos": p.pos}
-        for s in PROP_STATS:
-            if s in p.mean:
-                r[s] = p.mean[s]
-        rows.append(r)
-    return pd.DataFrame(rows)
-
-
-def prob_at_least(gp: M.GameProjection, stat: str, k: int) -> Dict[str, float]:
-    return {p.player_id: float((p.dist[stat] >= k).mean()) for p in gp.players if stat in p.dist}

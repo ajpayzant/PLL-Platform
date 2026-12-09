@@ -1,0 +1,96 @@
+"""Render every page of both apps headlessly (Streamlit AppTest) and fail on any exception or error box.
+
+    python tests/smoke_apps.py                 # both apps
+    python tests/smoke_apps.py projections     # one app
+
+Needs the local data (python pipeline/run_all.py, or the app's first sync). Uses PLL_DATA_SYNC=0 so the
+run never replaces local data, a small simulation count, and a past game date with a final result so
+the Projections pages exercise projected-vs-actual too. The lineup override round trip (save -> the
+projection moves -> reset -> it moves back) runs on a custom matchup, so it never touches a real game.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+os.chdir(ROOT)
+os.environ.update(PLL_DATA_SYNC="0", PLL_SIMS="2000", PLL_KEEP_DAYS="3650")
+
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+from pll import live as L  # noqa: E402
+
+PROJ_PAGES = ["slate", "game", "props", "lineups", "history", "model"]
+AN_PAGES = ["home", "league", "schedule", "leaderboards", "teams", "styles", "compare_teams", "matchup",
+            "players", "rankings", "specialists", "compare_players", "guide", "qa"]
+fails: list[str] = []
+
+
+def day() -> str:
+    s = L.schedule()
+    return str(s[s.final].date.max())
+
+
+def run(app: str, page: str, **state) -> AppTest:
+    os.environ["APP_PAGE"] = page
+    at = AppTest.from_file(app, default_timeout=600)
+    for k, v in state.items():
+        at.session_state[k] = v
+    at.run()
+    return at
+
+
+def check(label: str, at: AppTest, need_tables: bool = True) -> None:
+    errs = [str(e.value)[:300] for e in at.exception] + [str(e.value)[:300] for e in at.error]
+    if need_tables and not errs and not (len(at.dataframe) or len(at.metric)):
+        errs.append("rendered no tables or metrics")
+    print(f"  {'FAIL' if errs else 'ok  '} {label}" + (f": {errs}" if errs else ""), flush=True)
+    if errs:
+        fails.append(label)
+
+
+def projections() -> None:
+    d = day()
+    print(f"projections_app.py (date {d})")
+    for p in PROJ_PAGES:
+        check(p, run("projections_app.py", p, day=d), need_tables=p not in ("history", "lineups"))
+    # lineup override round trip on a custom matchup; overrides go to a throwaway file
+    os.environ["PLL_OVERRIDES_FILE"] = str(Path(tempfile.mkdtemp()) / "pll_lineups.json")
+    cm = dict(day=d, **{f"game_{d}": "custom", "c_away": "OUT", "c_home": "WAT"})
+
+    def home_score(at):
+        return float([m.value for m in at.metric if m.label == "Score"][1])
+    base = home_score(run("projections_app.py", "game", **cm))
+    at = run("projections_app.py", "lineups", **cm)
+    at.slider[2].set_value(1.15)
+    [b for b in at.button if b.label == "Save lineup"][1].click()
+    at.run()
+    up = home_score(run("projections_app.py", "game", **cm))
+    at = run("projections_app.py", "lineups", **cm)
+    [b for b in at.button if b.label == "Reset to default"][1].click()
+    at.run()
+    back = home_score(run("projections_app.py", "game", **cm))
+    ok = up > base * 1.08 and abs(back - base) < 0.3
+    print(f"  {'ok  ' if ok else 'FAIL'} lineup override: home {base:.1f} -> {up:.1f} with offence x1.15 -> {back:.1f} after reset")
+    if not ok:
+        fails.append("lineup override")
+
+
+def analytics() -> None:
+    print("analytics_app.py")
+    for p in AN_PAGES:
+        check(p, run("analytics_app.py", p), need_tables=p != "home")
+
+
+if __name__ == "__main__":
+    which = sys.argv[1:] or ["projections", "analytics"]
+    if "projections" in which:
+        projections()
+    if "analytics" in which:
+        analytics()
+    print(f"\n{len(fails)} failure(s)" + (f": {fails}" if fails else ""))
+    sys.exit(1 if fails else 0)

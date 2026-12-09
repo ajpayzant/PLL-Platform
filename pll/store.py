@@ -20,7 +20,7 @@ from pathlib import Path
 import requests
 
 ROOT = Path(__file__).resolve().parents[1]
-FILE = ROOT / "data" / "overrides" / "pll_lineups.json"
+FILE = Path(os.environ.get("PLL_OVERRIDES_FILE", ROOT / "data" / "overrides" / "pll_lineups.json"))
 GIST_FILE = "pll_lineups.json"
 KEEP_DAYS = int(os.environ.get("PLL_KEEP_DAYS", "10"))   # saved lineups older than this are dropped
 CACHE_SECS = 10        # a page renders several times per click; don't hit the API each time
