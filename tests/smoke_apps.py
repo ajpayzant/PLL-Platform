@@ -63,10 +63,10 @@ def projections() -> None:
     for p in PROJ_PAGES:
         check(p, run("projections_app.py", p, day=d), need_tables=p not in ("history", "lineups"))
     # tabs only run when opened (lazy tabs): open each one
-    for page, key, labels in (("game", "game_tab", ["Goalies & faceoffs", "Chart", "Projected vs actual", "BOSS export"]),
+    for page, key, labels in (("game", "game_tab", ["Goalies & faceoffs", "Chart", "Projected vs actual", "BOSS export", "Overrides"]),
                               ("slate", "slate_tab", ["Goalies & faceoffs"]),
                               ("trends", "trends_tab", ["Streaks", "Hit rates", "Matchups", "Milestones", "Teams"]),
-                              ("season", "season_tab", ["Seeds & bracket", "Player totals", "Leaders", "Team strength"])):
+                              ("season", "season_tab", ["Playoffs", "Player totals", "Leaders", "Season overrides"])):
         for lab in labels:
             check(f"{page} › {lab}", run("projections_app.py", page, day=d, **{key: lab}), need_tables=False)
     # lineup override round trip on a custom matchup; overrides go to a throwaway file
@@ -79,14 +79,14 @@ def projections() -> None:
     at = run("projections_app.py", "lineups", **cm)
     off = [n for n in at.select_slider if n.label == "Offence"][1]       # home team's ratings form
     off.set_value(1.15)
-    [b for b in at.button if b.label == "Apply ratings & goalie"][1].click()
+    [b for b in at.button if b.label == "Apply team overrides"][1].click()
     at.run()
     check("lineups after save", at, need_tables=False)
     from pll import store
     saved = store.load().get(f"custom-{d}|WAT") or {}
     up = home_score(run("projections_app.py", "game", **cm))
     at = run("projections_app.py", "lineups", **cm)
-    [b for b in at.button if b.label == "Reset to default"][1].click()
+    [b for b in at.button if b.label == "Reset all overrides"][1].click()
     at.run()
     back = home_score(run("projections_app.py", "game", **cm))
     ok = up > base * 1.08 and abs(back - base) < 0.3 and saved.get("off") == 1.15 and len(saved.get("players", [])) >= 17
@@ -113,6 +113,25 @@ def projections() -> None:
     if not ok:
         fails.append("player tweak")
     L.clear_lineup(None, d, "WAT")
+    # season overrides: save one, the page shows it and moves the team, clear it from the page
+    from pll import season as S
+    import datetime as dt
+    yr = S.season_schedule(str(dt.date.today()))[0]
+    def wat_wins(at):
+        return [m.value for m in at.metric if m.label == "Best projected record"]
+    at0 = run("projections_app.py", "season", day=d)
+    S.save_overrides(yr, {"team": {"WAT": {"margin": 2.0}}})
+    at = run("projections_app.py", "season", day=d, season_tab="Season overrides")
+    check("season overrides tab (with an override)", at, need_tables=False)
+    undo = [b for b in at.button if b.label == "Clear all season overrides"]
+    ok = bool(undo) and wat_wins(at) != wat_wins(at0)
+    if undo:
+        undo[0].click()
+        at.run()
+    ok = ok and S.load_overrides(yr) == {}
+    print(f"  {'ok  ' if ok else 'FAIL'} season override: {wat_wins(at0)} -> WAT +2 -> cleared")
+    if not ok:
+        fails.append("season override")
 
 
 def analytics() -> None:

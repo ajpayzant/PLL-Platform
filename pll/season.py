@@ -53,6 +53,8 @@ class SeasonProjection:
     n_sims: int = 0
     sigma: float = 4.4
     levers: dict = field(default_factory=dict)
+    overrides: dict = field(default_factory=dict)
+    lineups: dict = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------- schedule
@@ -109,6 +111,38 @@ def depth_chart(model: M.PLLModel, team: str, tbl: pd.DataFrame | None = None) -
     return out
 
 
+# ---------------------------------------------------------------- saved season overrides
+# One record per season in the lineup store (gist on the cloud, a file locally), key "season|<year>|all".
+# No "date" field, so the store's pruning of old game lineups never drops it.
+
+def load_overrides(season_: int) -> dict:
+    from pll import store
+    return dict(store.get(f"season|{season_}", "all") or {})
+
+
+def save_overrides(season_: int, ov: dict | None) -> None:
+    from pll import store
+    ov = {k: v for k, v in (ov or {}).items() if v}
+    store.put(f"season|{season_}", "all", ov or None)
+
+
+_PAR_CACHE: dict = {}
+
+
+def player_value(model: M.PLLModel) -> dict:
+    """player_id -> career PAR per game (points added above replacement, shrunk by games played; pll/ratings).
+    Used to move team strength when the roster changes. Cached per model."""
+    k = id(model)
+    if k not in _PAR_CACHE:
+        from pll import ratings as R
+        P = model.P
+        pg = R.player_games(P[P.date < model.as_of] if hasattr(model, "as_of") else P)
+        r = R.ratings(pg, [], min_games=1)
+        _PAR_CACHE.clear()
+        _PAR_CACHE[k] = dict(zip(r.player_id.astype(str), r.par_rep.clip(lower=-0.3)))
+    return _PAR_CACHE[k]
+
+
 # ---------------------------------------------------------------- simulation
 
 def _standings_sim(teams: list[str], base_w: np.ndarray, base_d: np.ndarray, rem: pd.DataFrame,
@@ -142,39 +176,104 @@ def _rank(W: np.ndarray, D: np.ndarray, rng) -> np.ndarray:
     return np.argsort(-key, axis=1)
 
 
+def default_lineups(model: M.PLLModel, as_of: str | None = None, moves: dict | None = None) -> dict:
+    """{team: [player_ids]} the season projection uses before user depth-chart overrides."""
+    as_of = as_of or str(dt.date.today())
+    yr, mode, played, rem = season_schedule(as_of)
+    teams = sorted(set(rem.home_team_id) | set(rem.away_team_id) | set(played.home_team_id) | set(played.away_team_id))
+    tbl = _roster_table(model, moves)
+    if mode.startswith("full"):
+        return {t: depth_chart(model, t, tbl) for t in teams}
+    out = {}
+    for t in teams:
+        ids = L.default_lineup(model, None, t).players
+        ids = [p for p in ids if (moves or {}).get(p, t) == t]            # moved away / removed
+        ids += [p for p, to in (moves or {}).items() if to == t and p not in ids]
+        out[t] = ids
+    return out
+
+
+def _roster_table(model: M.PLLModel, moves: dict | None) -> pd.DataFrame:
+    tbl = L.player_table(model).drop_duplicates("player_id").copy()
+    for p, to in (moves or {}).items():
+        tbl.loc[tbl.player_id == p, "current_team"] = to or "—"
+    return tbl
+
+
 def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed: int = 7,
-           lineups: dict | None = None, levers: dict | None = None) -> SeasonProjection:
+           lineups: dict | None = None, levers: dict | None = None, overrides: dict | None = None) -> SeasonProjection:
     """Project the regular season and playoffs as of `as_of` (default today). `model` must be fitted on
-    games before as_of. lineups: {team: [player_ids]} to override who plays every remaining game.
-    levers: {team: goals of margin per game} user strength tweaks (half added to the team's expected score,
-    half taken off its opponents'), applied to remaining and playoff games."""
+    games before as_of.
+
+    overrides (Season overrides, all optional):
+      team:   {team: {"margin": goals/game in remaining regular-season games, "playoff": extra goals/game in
+               playoff games}}
+      moves:  {player_id: team_id, or "" = removed for the season (retired, season-ending injury)}
+      depth:  {team: [player_ids]} who dresses every remaining game (else the default lineup / depth chart)
+      games:  {player_id: share of his team's remaining games he plays, 0-1}
+      rating: {player_id: multiplier on his projection}
+    lineups / levers: older arguments, same as depth / team margin."""
+    ov = dict(overrides or {})
+    team_ov = {t: dict(v) for t, v in (ov.get("team") or {}).items()}
+    for t, v in (levers or {}).items():
+        team_ov.setdefault(t, {})["margin"] = team_ov.get(t, {}).get("margin", 0.0) + float(v)
+    moves = ov.get("moves") or {}
+    games_f = {p: float(np.clip(v, 0, 1)) for p, v in (ov.get("games") or {}).items()}
+    rating = {p: float(v) for p, v in (ov.get("rating") or {}).items() if v != 1}
     as_of = as_of or str(dt.date.today())
     yr, mode, played, rem = season_schedule(as_of)
     conf = conferences(yr)
     teams = sorted(set(rem.home_team_id) | set(rem.away_team_id) | set(played.home_team_id) | set(played.away_team_id))
-    tbl = L.player_table(model)
+    tbl = _roster_table(model, moves)
     off = mode.startswith("full")
-    lu = dict(lineups or {})
-    for t in teams:
-        if t not in lu:
-            lu[t] = depth_chart(model, t, tbl) if off else L.default_lineup(model, None, t).players
+    lu = default_lineups(model, as_of, moves)
+    lu.update({t: list(v) for t, v in (ov.get("depth") or {}).items() if t in lu})
+    lu.update({t: list(v) for t, v in (lineups or {}).items()})
+    for t in lu:                                       # removed / moved players never dress for the old team
+        lu[t] = [p for p in lu[t] if moves.get(p, t) == t]
 
     # project each remaining game (means only) and collect per-game player means
     proj_date = max(as_of, str(rem.date.min())) if len(rem) else as_of
     rows, pmeans = [], []
     cache = {}
+
+    def _proj(h, a, d, hp, ap):
+        gp = model.project(h, a, d, home_players=hp, away_players=ap, sims=False, player_adj=rating)
+        return gp.home_scores, gp.away_scores, [(p.player_id, p.team_id, p.pos, dict(p.mean)) for p in gp.players]
+
     for r in rem.itertuples():
         key = (r.home_team_id, r.away_team_id)
         if key not in cache:
-            gp = model.project(r.home_team_id, r.away_team_id, proj_date if off else r.date,
-                               home_players=lu[r.home_team_id], away_players=lu[r.away_team_id], sims=False)
-            cache[key] = (gp.home_scores, gp.away_scores, [(p.player_id, p.team_id, p.pos, dict(p.mean))
-                                                           for p in gp.players])
+            h, a = r.home_team_id, r.away_team_id
+            d = proj_date if off else r.date
+            cache[key] = _proj(h, a, d, lu[h], lu[a])
         mh, ma, pl = cache[key]
         rows.append((r.game_id, r.date, r.home_team_id, r.away_team_id, mh, ma))
-        pmeans += [(pid, tid, pos, m) for pid, tid, pos, m in pl]
+        pmeans += [(pid, tid, pos, {s: v * games_f.get(pid, 1.0) for s, v in m.items()}) for pid, tid, pos, m in pl]
     remd = pd.DataFrame(rows, columns=["game_id", "date", "home_team_id", "away_team_id", "mu_h", "mu_a"])
-    for t, v in (levers or {}).items():
+    levers = {t: v.get("margin", 0.0) for t, v in team_ov.items() if v.get("margin")}
+    # roster changes against the default lineups move team strength by the players' PAR (points added per game
+    # above replacement): the game model's team ratings are built from results, so they don't see a trade
+    base_lu = default_lineups(model, as_of, None)
+    par = player_value(model)
+    roster_shift = {}
+    pos_of = dict(zip(tbl.player_id, tbl.pos))
+    for t in teams:
+        now = {p: games_f.get(p, 1.0) for p in lu.get(t, [])}
+        was = {p: 1.0 for p in base_lu.get(t, [])}
+        shift = sum(par.get(p, 0.0) * f for p, f in now.items()) - sum(par.get(p, 0.0) * f for p, f in was.items())
+        # games a part-time player misses go to the best healthy bench player at his position
+        bench = tbl[(tbl.current_team == t) & ~tbl.player_id.isin(lu.get(t, [])) &
+                    ~tbl.injury.isin(sorted(L.OUT_STATUSES))]
+        for p, f in now.items():
+            if f < 1.0:
+                sub = bench[bench.pos == pos_of.get(p)].player_id
+                shift += (1 - f) * max([par.get(s, 0.0) for s in sub], default=0.0)
+        if abs(shift) > 1e-6:
+            roster_shift[t] = shift
+            levers[t] = levers.get(t, 0.0) + shift
+    playoff_adj = {t: v.get("playoff", 0.0) for t, v in team_ov.items()}
+    for t, v in levers.items():
         h, a = remd.home_team_id == t, remd.away_team_id == t
         remd.loc[h, "mu_h"] += v / 2
         remd.loc[h, "mu_a"] -= v / 2
@@ -218,14 +317,15 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
             m_ = np.where(g.home_team_id == t, g.mu_h - g.mu_a - M.HOME_EDGE, g.mu_a - g.mu_h + M.HOME_EDGE)
             rating[i] = float(np.mean(m_))
         else:
-            rating[i] = float(bd[i] / max(base[t][0] + base[t][1], 1)) + (levers or {}).get(t, 0.0)
+            rating[i] = float(bd[i] / max(base[t][0] + base[t][1], 1)) + levers.get(t, 0.0)
+    rating_po = rating + np.array([playoff_adj.get(t, 0.0) for t in teams])
     tot_avg = float((remd.mu_h + remd.mu_a).mean()) if len(remd) else 24.0
 
     def play(h: np.ndarray, a: np.ndarray, neutral: bool = False) -> np.ndarray:
         """Vectorised: winner index for each sim given home/away team indices."""
         rows_ = np.arange(n)
         # same per-sim strength shock as the regular season: a team that over-performed keeps it
-        mh = rating[h] - rating[a] + shock[rows_, h] - shock[rows_, a] + (0 if neutral else M.HOME_EDGE)
+        mh = rating_po[h] - rating_po[a] + shock[rows_, h] - shock[rows_, a] + (0 if neutral else M.HOME_EDGE)
         x = mh + rng.normal(0, sig_m, n)
         home_win = np.where(np.round(x) == 0, rng.random(n) < 0.5 + mh / (2 * tot_avg), x > 0)
         return np.where(home_win, h, a)
@@ -300,9 +400,7 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
     if len(pm):
         pr = pm.pivot_table(index=["player_id"], columns="stat", values="v", aggfunc="sum").add_prefix("r_")
         g_left = pm.drop_duplicates(["player_id", "team"]).groupby("player_id").team.first()
-        n_left = pm[pm.stat == pm.stat.iloc[0]].groupby("player_id").size() if False else \
-            pd.Series({p: left.get(t, 0) for p, t in g_left.items()})
-        pr["games_left"] = n_left
+        pr["games_left"] = pd.Series({p: left.get(t, 0) * games_f.get(p, 1.0) for p, t in g_left.items()})
         pr["team"] = g_left
         pr["pos"] = pm.drop_duplicates("player_id").set_index("player_id").pos
     else:
@@ -315,7 +413,7 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
     pl["team"] = pl.team.fillna(pd.Series(pl.index.map(lambda p: cur.get(p, "")), index=pl.index))
     pl["pos"] = pl.pos.fillna(pd.Series(pl.index.map(lambda p: pos0.get(p, "")), index=pl.index))
     pl["gp"] = pl.gp.fillna(0).astype(int)
-    pl["games_left"] = pl.games_left.fillna(0).astype(int)
+    pl["games_left"] = pl.games_left.fillna(0).round(1)
     for s in PLAYER_STATS:
         a_, r_ = pl.get(f"a_{s}", 0), pl.get(f"r_{s}", 0)
         pl[f"a_{s}"] = pd.Series(a_, index=pl.index).fillna(0) if not np.isscalar(a_) else 0.0
@@ -323,7 +421,7 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
         pl[s] = pl[f"a_{s}"] + pl[f"r_{s}"]
     pl = pl.reset_index().rename(columns={"index": "player_id"})
     return SeasonProjection(yr, as_of, mode if len(remd) else "complete", played, remd, out, seeds, pl,
-                            conf=conf, wins_dist=wins, n_sims=n, sigma=sig_m, levers=dict(levers or {}))
+                            conf=conf, wins_dist=wins, n_sims=n, sigma=sig_m, levers=dict(levers), overrides=ov, lineups=lu)
 
 
 def leader_probs(sp: SeasonProjection, stat: str, top: int = 15, n: int = 4000, seed: int = 3) -> pd.DataFrame:

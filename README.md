@@ -60,12 +60,20 @@ turnovers and 2-point goals, which are within 0.006 of it.
 
 ## Using the Projections app
 
-- **Slate**: every game on a date (game cards, all players, goalies and faceoffs).
-- **Game**: one game in depth; alternate lines; projected vs actual once final; **BOSS export**.
+- **Slate**: every game on a date (game cards, all players, goalies and faceoffs; a Faceoffs view
+  with win %, projected FOW and balanced lines).
+- **Game**: one game in depth; alternate lines; projected vs actual once final; **BOSS export**;
+  an Overrides tab with the same team / player overrides as Lineups.
 - **Props**: one stat across the slate with balanced line, fair over / under and the X+ ladder.
-- **Lineups**: who dresses, the starting goalie, and offence / defence levers (0.80–1.20). A saved
+- **Lineups**: who dresses, the starting goalie; team overrides (offence, defence, margin, pace,
+  faceoff win %, save %) and player overrides (overall, scoring, shots, GB & CT, FO / saves). A saved
   lineup drives every page and the BOSS file. Default lineup = the PLL gameday roster when published,
   otherwise the team's last game minus players listed Out / IR.
+- **Trends**: hot & cold, streaks (only runs that are rare at the player's usual rate, at lines from
+  1+ to 6+ points), hit rates, matchups, milestones, team form.
+- **Season & playoffs**: Regular season (standings, win totals, final position), Playoffs (round odds,
+  bracket, head-to-head), Player totals, Leaders, and Season overrides (team strength regular season /
+  playoffs, roster moves, depth charts, expected games and player ratings), saved per season.
 - **History**: the pre-game projections the refresh workflow saved, graded against results.
 - The sidebar switches probabilities between % and fair American odds; "Custom matchup" projects any
   pairing on any date (useful off season).

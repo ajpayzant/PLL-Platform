@@ -553,25 +553,30 @@ class PLLModel:
         pa = self._player_means(ap, away, home, None, away_goalie)
         bu_a = self._raw_goalpts
         for p_ in ph + pa:
-            f = (player_adj or {}).get(p_.player_id)
-            if f is not None and f != 1.0:
-                for s_ in p_.mean:
-                    p_.mean[s_] *= f
+            _apply_player_adj(p_, (player_adj or {}).get(p_.player_id))
         top_total = total
         bu_h, bu_a = bu_h * self._bu_scale, bu_a * self._bu_scale
         if bu_h > 0 and bu_a > 0:
             total = (1 - BOTTOM_UP_W) * total + BOTTOM_UP_W * (bu_h + bu_a)
         if playoff:
             total *= self._playoff_mult
+        # team levers: margin (goals, split evenly), pace (both scores), offence / defence (multipliers)
+        ah, aa = adjust.get(home, {}), adjust.get(away, {})
+        margin += ah.get("margin", 0.0) - aa.get("margin", 0.0)
+        total *= ah.get("pace", 1.0) * aa.get("pace", 1.0)
         mu_h, mu_a = (total + margin) / 2, (total - margin) / 2
-        for tid, side in ((home, "h"), (away, "a")):
-            a = adjust.get(tid, {})
-            if side == "h":
-                mu_h *= a.get("off", 1.0)
-                mu_a *= a.get("def", 1.0)
-            else:
-                mu_a *= a.get("off", 1.0)
-                mu_h *= a.get("def", 1.0)
+        mu_h *= ah.get("off", 1.0) * aa.get("def", 1.0)
+        mu_a *= aa.get("off", 1.0) * ah.get("def", 1.0)
+        # goalie save-rate override: the opponent scores what the new rate allows
+        for tid, plist, opp_home in ((home, ph, False), (away, pa, True)):
+            sv = adjust.get(tid, {}).get("sv")
+            if sv:
+                f_ = (1 - sv) / max(1 - self._starter_sv(plist), 0.05)
+                if opp_home:
+                    mu_h *= f_
+                else:
+                    mu_a *= f_
+        mu_h, mu_a = max(mu_h, 1.0), max(mu_a, 1.0)
         margin, total = mu_h - mu_a, mu_h + mu_a
         p_home = float(norm.cdf(margin / self._margin_sigma))
         gp = GameProjection(home, away, date, mu_h, mu_a, p_home, total, margin,
@@ -580,9 +585,21 @@ class PLLModel:
                                         top_down_total=top_total, bottom_up_home=bu_h, bottom_up_away=bu_a))
         self._reconcile(ph, mu_h)
         self._reconcile(pa, mu_a)
+        for tid, plist in ((home, ph), (away, pa)):
+            a_ = adjust.get(tid, {})
+            if a_.get("fo"):                               # team faceoff-win override for its specialist
+                for p_ in plist:
+                    if "p" in p_.extra:
+                        p_.extra["p"] = float(np.clip(a_["fo"], 0.2, 0.8))
+            if a_.get("sv"):
+                base_sv = self._starter_sv(plist)
+                for p_ in plist:
+                    if p_.pos == "G" and "saves" in p_.mean:
+                        p_.mean["saves"] *= a_["sv"] / max(base_sv, 0.3)
         for p_ in ph + pa:
             if "p" in p_.extra:
-                p_.mean["faceoffs_won"] = p_.extra["share"] * (self._fo_a + self._fo_b * total) * p_.extra["p"]
+                p_.mean["faceoffs_won"] = (p_.extra["share"] * (self._fo_a + self._fo_b * total) * p_.extra["p"]
+                                           * p_.extra.get("fo_mult", 1.0))
         if sims:
             self._simulate(gp, ph, pa)
         else:
@@ -682,6 +699,18 @@ class PLLModel:
                 p.mean["shots_on_goal"] = min(p.mean["shots_on_goal"], p.mean["shots"])
                 p.mean["shots"] = max(p.mean["shots"], p.mean["goals"])
                 p.mean["shots_on_goal"] = max(p.mean["shots_on_goal"], min(p.mean["goals"], p.mean["shots"]))
+
+    def _goalie_sv(self, pid) -> float:
+        gs = self._gk_state
+        if pid in gs.index:
+            r = gs.loc[pid]
+            n = min(r.n, 40)
+            return float((r.sv * n + self._lg_sv * SAVE_PRIOR_SHOTS) / (r.sf * n + SAVE_PRIOR_SHOTS))
+        return float(self._lg_sv)
+
+    def _starter_sv(self, plist) -> float:
+        g = [p_ for p_ in plist if p_.pos == "G"]
+        return self._goalie_sv(g[0].player_id) if g else float(self._lg_sv)
 
     def _goalie_saves(self, pid, tid, oid, eb_mean):
         gs = self._gk_state
@@ -792,6 +821,27 @@ class PLLModel:
 
 
 # ======================================================================== helpers
+ADJ_GROUPS = {"scoring": ("goals", "assists", "points", "two_point_goals"), "shots": ("shots", "shots_on_goal"),
+              "poss": ("ground_balls", "caused_turnovers"), "saves": ("saves",)}
+
+
+def _apply_player_adj(p: PlayerLine, f) -> None:
+    """User player override: a float scales every stat (minutes / role); a dict may hold 'all' plus group
+    multipliers 'scoring', 'shots', 'poss' (GB, CT), 'saves', and 'fo' (faceoff wins)."""
+    if f is None:
+        return
+    if not isinstance(f, dict):
+        f = {"all": float(f)}
+    a = float(f.get("all", 1.0))
+    for s_ in p.mean:
+        m = a
+        for g, stats in ADJ_GROUPS.items():
+            if s_ in stats:
+                m *= float(f.get(g, 1.0))
+        if m != 1.0:
+            p.mean[s_] *= m
+    if "fo" in f and "p" in p.extra:
+        p.extra["fo_mult"] = float(f["fo"])
 def _dobs(path: Path = DATA) -> pd.Series:
     try:
         b = pd.read_parquet(path / "player_bios.parquet")

@@ -14,8 +14,16 @@ import pandas as pd
 FORM_N = 4
 BASE_N = 16
 MIN_BASE = 6
-STREAK_STATS = {"points": "Point streak", "goals": "Goal streak", "assists": "Assist streak"}
-DROUGHT_MIN = {"points": 2.0, "goals": 1.2}       # usual per-game rate before a drought counts
+# A streak is listed only when it's unlikely for that player: his usual hit rate (games before the run, shrunk
+# toward his position's rate) to the power of the run length must be under RARE. So a 3-game point streak is
+# nothing for an attackman who scores in 90% of games, but 3 straight 4+ point games is.
+STREAK_LINES = {"points": (1, 3, 4, 5, 6), "goals": (1, 2, 3, 4), "assists": (1, 2, 3), "ground_balls": (3, 5)}
+DROUGHT_LINES = {"points": (1, 3), "goals": (1, 2), "assists": (1,)}
+STAT_WORD = {"points": "points", "goals": "goals", "assists": "assists", "ground_balls": "GB"}
+RARE = 0.05              # longest odds still listed: chance of a run this long at his usual rate
+MIN_RUN = 3
+RATE_PRIOR = 4           # games of his position's rate mixed into his own
+DROUGHT_MIN_RATE = 0.35  # droughts only for things he usually does
 MILESTONES = {"points": 50, "goals": 50, "assists": 50, "ground_balls": 100, "caused_turnovers": 25,
               "saves": 250, "faceoffs_won": 250, "games": 50}
 REGULAR_PTS = 1.0                                  # usual points a game to show in Hot & cold by default
@@ -81,34 +89,57 @@ def _driver(r) -> str:
     return "; ".join(bits) or "spread across the box score"
 
 
+def _run(v: np.ndarray) -> int:
+    """Length of the run of True at the end of v."""
+    r = v[::-1]
+    return int(np.argmin(r)) if not r.all() else len(r)
+
+
 def streaks(h: pd.DataFrame, players: pd.DataFrame, season: int) -> pd.DataFrame:
-    """Active streaks this season (consecutive games played) and droughts for usual producers."""
+    """Active streaks this season that are rare for the player: his rarest per kind (Hot / Cold).
+
+    For each threshold (1+, 3+, 4+ ... points; 1+, 2+ ... goals; assists; GB) the run is consecutive games
+    played this season at or over it (a drought: under it). His usual rate is his hit rate in up to BASE_N
+    games before the run, shrunk toward his position's rate; odds = rate^run (drought: (1-rate)^run).
+    Listed when odds <= RARE."""
     ids = set(players.player_id)
-    x = h[h.player_id.isin(ids) & (h.season == season) & (h.position != "G")]
+    sk = h[h.position != "G"]
+    x = sk[sk.player_id.isin(ids) & (sk.season == season)]
+    if x.empty:
+        return pd.DataFrame()
+    todo = [("Hot", s, k) for s, ks in STREAK_LINES.items() for k in ks if s in sk] + \
+           [("Cold", s, k) for s, ks in DROUGHT_LINES.items() for k in ks if s in sk]
+    pos_rate = {(s, k): (sk[s] >= k).groupby(sk.position).mean() for _, s, k in todo}
     rows = []
-    pj = players.set_index("player_id")
     for pid, g in x.groupby("player_id"):
         g = g.sort_values("date")
-        for s, lab in STREAK_STATS.items():
-            v = (g[s] > 0).to_numpy()[::-1]
-            run = int(np.argmin(v)) if not v.all() else len(v)
-            if run >= 3:
-                rows.append({"player_id": pid, "kind": "Hot", "streak": lab, "games": run,
-                             "during": f"{int(g[s].tail(run).sum())} {s.replace('_', ' ')}", "stat": s,
-                             "since": g.date.iloc[-run]})
-        for s, rate in DROUGHT_MIN.items():
-            prev = h[(h.player_id == pid) & (h.date < g.date.iloc[0])].tail(BASE_N)
-            usual = pd.concat([prev[s], g[s]]).mean() if len(prev) + len(g) >= MIN_BASE else 0
-            v = (g[s] == 0).to_numpy()[::-1]
-            run = int(np.argmin(v)) if not v.all() else len(v)
-            if usual >= rate and run >= 2:
-                rows.append({"player_id": pid, "kind": "Cold", "streak": f"No {s.rstrip('s')}" if s == "goals" else
-                             "No points", "games": run, "during": f"usually {usual:.1f} a game", "stat": s,
-                             "since": g.date.iloc[-run]})
+        allg = sk[sk.player_id == pid].sort_values("date")
+        pos = g.position.iloc[-1]
+        best: dict = {}
+        for kind, s, k in todo:
+            hit = (g[s] >= k).to_numpy()
+            run = _run(hit if kind == "Hot" else ~hit)
+            if run < MIN_RUN:
+                continue
+            start = g.date.iloc[-run]
+            prev = allg[allg.date < start].tail(BASE_N)
+            pr = float(pos_rate[(s, k)].get(pos, 0.1))
+            rate = (float((prev[s] >= k).sum()) + RATE_PRIOR * pr) / (len(prev) + RATE_PRIOR)
+            if kind == "Cold" and rate < DROUGHT_MIN_RATE:
+                continue
+            odds = (rate if kind == "Hot" else 1 - rate) ** run
+            if odds > RARE or (kind in best and odds >= best[kind]["odds"]):
+                continue
+            w = STAT_WORD[s]
+            best[kind] = {"player_id": pid, "kind": kind, "stat": s, "k": k, "games": run, "since": start,
+                          "streak": f"{k}+ {w}" if kind == "Hot" else
+                          (f"No {w.rstrip('s')}" if k == 1 else f"Under {k} {w}"),
+                          "during": f"{int(g[s].tail(run).sum())} {w}", "usual": rate, "odds": odds}
+        rows += list(best.values())
     if not rows:
         return pd.DataFrame()
-    d = pd.DataFrame(rows)
-    return d.join(pj[["Player", "Team", "Pos"]], on="player_id")
+    pj = players.set_index("player_id")
+    return pd.DataFrame(rows).join(pj[["Player", "Team", "Pos"]], on="player_id").sort_values("odds")
 
 
 def hit_rates(h: pd.DataFrame, players: pd.DataFrame, stat: str, k: int, n: int | None, season: int) -> pd.DataFrame:
