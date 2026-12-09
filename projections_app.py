@@ -68,14 +68,37 @@ if not (M.DATA / "game_manifest_all.parquet").exists():
 # milliseconds. A projection is ~0.3 s; each (game, lineup) result is cached as a compact summary, and
 # the BOSS file is only built when it is downloaded.
 
-def _mtime() -> float:
+def _data_mtime() -> float:
     f = M.DATA / "player_game_stats_all.parquet"
     return f.stat().st_mtime if f.exists() else 0.0
 
 
+def _code_version() -> float:
+    """Fingerprint of the app and model code. Streamlit keeps cached results across a code update (a reboot
+    isn't guaranteed), so a cached object built by older code, e.g. a SeasonProjection without a newer
+    field, would reach newer page code. Mixing this into every cache key makes any deploy start fresh."""
+    import hashlib
+    h = hashlib.md5()
+    root = Path(__file__).resolve().parent
+    for f in [root / "projections_app.py", *sorted((root / "pll").glob("*.py"))]:
+        try:
+            h.update(f.read_bytes())
+        except OSError:
+            pass
+    return int(h.hexdigest()[:8], 16) / 1e6
+
+
+_CODE_VER = _code_version()
+
+
+def _mtime() -> float:
+    """Cache key for everything built from the data: data file time + code fingerprint."""
+    return _data_mtime() + _CODE_VER
+
+
 def built_at() -> str:
     b = cloud.local_manifest().get("built_at")
-    return b or dt.datetime.fromtimestamp(_mtime(), dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return b or dt.datetime.fromtimestamp(_data_mtime(), dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def fresh() -> str:
@@ -1910,6 +1933,9 @@ def page_teams():
 
 def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
     from pll import season as S
+    for f_ in ("roster_shift", "offseason", "lineups", "overrides"):   # tolerate a projection from older code
+        if not hasattr(sp, f_):
+            setattr(sp, f_, {})
     st.html(ui.CSS + SOV_CSS)
     m, _ = fitted(as_of)
     tbl = players(as_of).copy()
