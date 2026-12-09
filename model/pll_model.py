@@ -85,8 +85,12 @@ AGE_ADJ = bool(int(os.environ.get("PLL_AGE", "1")))             # FIX 5: fitted 
 AGE_STATS = ("goals", "assists", "points", "shots", "shots_on_goal", "two_point_goals", "ground_balls",
              "caused_turnovers", "turnovers")
 AGE_SLOPES = (-0.06, -0.04, -0.02, 0.0, 0.02, 0.04)   # per year beyond the knot, log scale; fit picks one
-PLAYOFF_ADJ = bool(int(os.environ.get("PLL_PLAYOFF", "1")))         # FIX 6: playoff scoring multiplier, shrunk toward 1 (prior = PLAYOFF_PRIOR_GAMES)
+PLAYOFF_ADJ = bool(int(os.environ.get("PLL_PLAYOFF", "1")))   # FIX 6: shrunk playoff multiplier (~0.98); removing it cost points log score -0.0013 (CI excl. 0) and total MAE +0.006 -> ON
 PLAYOFF_PRIOR_GAMES = 40
+MOM_ADJ = bool(int(os.environ.get("PLL_MOM", "1")))  # FIX 7 (validated: shots MAE -0.6%): shot-volume momentum ((EWM hl3 + .5)/(EWM hl10 + .5))^m
+MOM_STATS = ("shots", "shots_on_goal")
+MOM_GRID = (0.0, 0.25, 0.5, 0.75, 1.0)
+FO_POOL_LOG5 = bool(int(os.environ.get("PLL_FOPOOL", "1")))  # FIX 8: log5 centred on the specialist pool rate, not 0.5
 BOTTOM_UP_W = 0.25        # weight of the roster-sum total (0.5 -> 0.25 after the debut-position fix: roster sum adds ~no accuracy, kept for lineup sensitivity)
 
 
@@ -196,6 +200,7 @@ class PLLModel:
     def fit(self, as_of: Optional[str] = None):
         cut = pd.Timestamp(as_of) if as_of else self.g.date.max() + pd.Timedelta(days=1)
         self.as_of = cut
+        self._proj_date = cut
         g = self.g[self.g.date < cut]
         T = self.T[self.T.date < cut]
         P = self.P[self.P.date < cut]
@@ -298,6 +303,8 @@ class PLLModel:
         P["age"] = (P.date - P.player_id.map(self._dob)).dt.days / 365.25
         for s in STATS:
             P[f"{s}_e"] = _ewm_prior(P[s], P.player_id, PLAYER_HL)
+        for s in MOM_STATS:
+            P[f"{s}_e3"] = _ewm_prior(P[s], P.player_id, 3, 3)
         return P
 
     def _fit_players(self, P, T):
@@ -313,6 +320,7 @@ class PLLModel:
         self._debut = {}
         self._roster_pos = _roster_positions()
         self._age_old, self._age_young = {}, {}
+        self._mom = {}
         for s in STATS:
             pos_ok = ["G"] if s == "saves" else (["FO"] if s == "faceoffs_won" else SKATER_POS)
             d = tr[tr.pos.isin(pos_ok) & tr[s].notna()]
@@ -353,6 +361,13 @@ class PLLModel:
                 ay = 0.0   # under-25 term tested: fitted sign contradicted the residuals and was within noise -> off
                 self._age_old[s], self._age_young[s] = ao, ay
                 mu = mu * np.exp(ao * old + ay * yng)
+            # shot-volume momentum: recent (hl 3) vs longer (hl 10) shot rate; exponent fit by deviance,
+            # 0 if it does not help on training rows. Needs 3+ prior games.
+            if MOM_ADJ and s in MOM_STATS:
+                mom = ((d[f"{s}_e3"] + .5) / (d[f"{s}_e"] + .5)).fillna(1.0).to_numpy()
+                mexp = min(MOM_GRID, key=lambda x: _dev(y, mu * mom ** x))
+                self._mom[s] = mexp
+                mu = mu * mom ** mexp
             rr = {}
             for pos in d.pos.unique():
                 sel = (d.pos == pos).to_numpy()
@@ -373,6 +388,10 @@ class PLLModel:
         for s in STATS:
             st[f"{s}_e"] = _ewm_incl(P.sort_values(["player_id", "date"])[s], P.sort_values(["player_id", "date"]).player_id,
                                      PLAYER_HL).groupby(P.sort_values(["player_id", "date"]).player_id).last().reindex(st.player_id).to_numpy()
+        Ps = P.sort_values(["player_id", "date"])
+        for s in MOM_STATS:
+            e3 = _ewm_incl(Ps[s], Ps.player_id, 3).groupby(Ps.player_id).last().reindex(st.player_id).to_numpy()
+            st[f"{s}_e3"] = np.where(st.n.to_numpy() >= 3, e3, np.nan)
         self._pstate = st.set_index("player_id")
         # recent shares of team goals / assists for the in-game split (EB-ish: EWM hl 10 of share)
         self._Pf = Pf
@@ -436,6 +455,10 @@ class PLLModel:
         nll = lambda lc: -np.sum(gammaln(n + 1) - gammaln(w + 1) - gammaln(n - w + 1)
                                  + betaln(w + p * np.exp(lc), n - w + (1 - p) * np.exp(lc)) - betaln(p * np.exp(lc), (1 - p) * np.exp(lc)))
         self._fo_conc = float(np.exp(minimize_scalar(nll, bounds=(1, 7), method="bounded").x))
+        # specialist pool rate: draws-weighted mean shrunk FO% of main specialists (8+ draws) in recent games.
+        # Main specialists mostly face each other, so log5 should treat this, not 0.5, as the average opponent.
+        recent = (main.date >= main.date.max() - pd.Timedelta(days=3 * 365)).to_numpy()
+        self._fo_pool = float(np.average(p[recent], weights=n[recent])) if (FO_POOL_LOG5 and recent.any()) else 0.5
 
     # ------------------------------------------------------------------ projection
     def project(self, home: str, away: str, date: Optional[str] = None,
@@ -548,6 +571,8 @@ class PLLModel:
                 tp = f + c["a"].get(oid, c["lg"]) - c["lg"]
                 ctx = float(np.clip(tp / f if f > 0 else 1.0, 0.7, 1.4))
                 means[s] = base * oa ** self._beta[s] * ctx ** self._gamma[s]
+                if s in self._mom and r is not None and pd.notna(r.get(f"{s}_e3")) and pd.notna(r[f"{s}_e"]):
+                    means[s] *= float(((r[f"{s}_e3"] + .5) / (r[f"{s}_e"] + .5)) ** self._mom[s])
                 if s in self._age_old and pid in self._dob.index:
                     age = (self._proj_date - self._dob[pid]).days / 365.25
                     means[s] *= float(np.exp(self._age_old[s] * max(age - 30, 0) + self._age_young[s] * max(25 - age, 0)))
@@ -617,11 +642,13 @@ class PLLModel:
         p = pct(pid)
         # opponent specialist: their most recent main FO man
         opp_fo = self._P[(self._P.team_id == oid) & (self._P.faceoffs > 0)]
-        q = 0.5
+        q = self._fo_pool
         if len(opp_fo):
             last = opp_fo[opp_fo.date == opp_fo.date.max()].sort_values("faceoffs").iloc[-1]
             q = pct(str(last.player_id))
-        pm = p * (1 - q) / (p * (1 - q) + q * (1 - p))
+        c = self._fo_pool
+        lg = lambda x: math.log(x / (1 - x))
+        pm = 1 / (1 + math.exp(-(lg(p) - lg(q) + lg(c) - lg(0.5))))   # log5 with the pool as the average opponent
         share = float(np.clip(fs.loc[pid, "share"], 0.3, 1.0)) if pid in fs.index else 0.8
         # provisional mean at the league scoring level; project() re-sets it from this game's projected total
         draws = share * (self._fo_a + self._fo_b * self._total_level)

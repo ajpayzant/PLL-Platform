@@ -36,8 +36,13 @@ SHOW = ["n", "actual", "proj", "bias", "bias_pct", "mae", "skill", "line_brier",
 
 
 def load():
-    B = pd.concat([pd.read_parquet(BT / "v2_early_players.parquet"), pd.read_parquet(BT / "v2_final_players.parquet")])
-    G = pd.concat([pd.read_parquet(BT / "v2_early_games.parquet"), pd.read_parquet(BT / "v2_final_games.parquet")])
+    import os
+    tag = os.environ.get("SEG_TAG")   # e.g. final_cal; default = the original v2 early+final runs
+    if tag:
+        B, G = pd.read_parquet(BT / f"v2_{tag}_players.parquet"), pd.read_parquet(BT / f"v2_{tag}_games.parquet")
+    else:
+        B = pd.concat([pd.read_parquet(BT / "v2_early_players.parquet"), pd.read_parquet(BT / "v2_final_players.parquet")])
+        G = pd.concat([pd.read_parquet(BT / "v2_early_games.parquet"), pd.read_parquet(BT / "v2_final_games.parquet")])
     B["player_id"] = B.player_id.astype(str)
     P = D.player_rows().sort_values(["player_id", "date", "game_id"]).copy()
     P["player_id"] = P.player_id.astype(str)
@@ -81,9 +86,11 @@ def show(title, t, cols=SHOW, fname=None):
     print(f"\n-- {title}")
     print(t[cols].round(3).to_string())
     if fname:
-        t.to_csv(OUT / f"seg2_{fname}.csv")
+        t.to_csv(OUT / f"seg2{_SUF}_{fname}.csv")
 
 
+import os as _os
+_SUF = f"_{_os.environ['SEG_TAG']}" if _os.environ.get("SEG_TAG") else ""
 AM = lambda d: d.pos.isin(["A", "M"])
 DEF = lambda d: d.pos.isin(["D", "LSM", "SSDM"])
 
@@ -106,7 +113,7 @@ def main():
     pv = d.assign(err=d["mean"] - d.actual).pivot_table(index="team_id", columns="season", values="err", aggfunc="mean")
     print("\n-- A/M points bias by team x season (proj - actual, per player-game)")
     print(pv.round(2).to_string())
-    pv.to_csv(OUT / "seg2_team_season_points_bias.csv")
+    pv.to_csv(OUT / f"seg2{_SUF}_team_season_points_bias.csv")
 
     print("\n" + "#" * 30 + " B. TEAM-LEVEL GAME BIAS")
     side = pd.concat([
@@ -118,14 +125,14 @@ def main():
         exp_win=d.p.mean(), act_win=d.win.mean(), win_gap=d.p.mean() - d.win.mean(),
         brier=np.mean((d.p - d.win) ** 2))))
     print(tg.round(3).to_string())
-    tg.to_csv(OUT / "seg2_team_games.csv")
+    tg.to_csv(OUT / f"seg2{_SUF}_team_games.csv")
     ts = side.groupby(["team", "season"]).apply(lambda d: pd.Series(dict(
         n=len(d), bias_for=(d.proj - d.act).mean(), bias_ag=(d.proj_ag - d.act_ag).mean(),
         exp_win=d.p.mean(), act_win=d.win.mean()))).reset_index()
     big = ts[(ts.n >= 6) & ((ts.exp_win - ts.act_win).abs() >= 0.2)].sort_values("season")
     print("\n-- team-seasons where expected win% missed actual by 20+ points (n >= 6)")
     print(big.round(3).to_string(index=False))
-    ts.to_csv(OUT / "seg2_team_season_games.csv", index=False)
+    ts.to_csv(OUT / f"seg2{_SUF}_team_season_games.csv", index=False)
     # favourite calibration
     side["pbin"] = pd.cut(side.p, [0, .35, .45, .5, .55, .65, 1])
     fc = side[side.p >= .5].groupby(pd.cut(side[side.p >= .5].p, [.5, .55, .6, .65, 1]), observed=True).agg(
@@ -162,7 +169,7 @@ def main():
     print("\n-- A/M points bias % by prior pts/g (rows) x career games (cols); counts below")
     print(grid.round(1).to_string())
     print(cnt.to_string())
-    grid.to_csv(OUT / "seg2_ppg_x_hist_bias_pct.csv")
+    grid.to_csv(OUT / f"seg2{_SUF}_ppg_x_hist_bias_pct.csv")
 
     print("\n" + "#" * 30 + " E. TEAM CHANGES")
     d = B[AM(B) & (B.career_gp > 0)]
@@ -218,7 +225,7 @@ def main():
     L = pd.DataFrame(rows)
     L["gap_pts"] = (L.pred - L.actual) * 100
     print(L.round(3).to_string(index=False))
-    L.to_csv(OUT / "seg2_line_calibration.csv", index=False)
+    L.to_csv(OUT / f"seg2{_SUF}_line_calibration.csv", index=False)
 
     print("\n" + "#" * 30 + " J. PERSISTENT MISSES (hindsight; 20+ backtest games)")
     for s, m, mn in (("points", AM, 20), ("goals", AM, 20), ("ground_balls", DEF, 20), ("saves", None, 15), ("faceoffs_won", None, 15)):
@@ -236,7 +243,7 @@ def main():
         print(t.sort_values("t").head(10)[["n", "actual", "proj", "bias", "bias_pct", "t"]].round(2).to_string())
         print("   most OVER-projected")
         print(t.sort_values("t").tail(10)[["n", "actual", "proj", "bias", "bias_pct", "t"]].round(2).to_string())
-        t.to_csv(OUT / f"seg2_players_{s}.csv")
+        t.to_csv(OUT / f"seg2{_SUF}_players_{s}.csv")
 
 
 if __name__ == "__main__":
