@@ -4,7 +4,7 @@ One repo for Premier Lacrosse League data, the projection model and two Streamli
 
 | App | Entry | What it is |
 |---|---|---|
-| **PLL Projections** | `projections_app.py` | Game and player projections for upcoming games: fair moneyline / spread / total, every player prop with fair prices, lineup and lever overrides, BOSS Tool export, graded history. |
+| **PLL Projections** | `projections_app.py` | Game and player projections for upcoming games: fair moneyline / spread / total, every player prop with fair prices, lineups with player and team ratings, BOSS Tool export, Trends (form, streaks, hit rates, matchups, milestones), Season & playoffs (rest-of-season or next-season standings, playoff and title odds, player season totals and leader odds), graded history. |
 | **PLL Analytics** | `analytics_app.py` | Stats-only reference, no projections. League (schedule, Game centre with score flow and runs, leaderboards), Teams (profiles, styles, Possessions & shooting, matchup history), Players (PAR ratings, profiles, Assist network, goalies & faceoffs, comparisons). Use it alongside the Projections app when deciding on overrides. |
 
 Both apps read the same data: a warehouse built by GitHub Actions and published to this repo's
@@ -16,6 +16,8 @@ pll/          model.py (projection engine), live.py (schedule, default lineups, 
               pricing.py + boss.py (fair prices, BOSS export), history.py (saved projections + grading),
               store.py (saved lineups), cloud.py + db.py (data release sync, DuckDB), ui.py (shared look)
 analytics/    the Analytics app's pages and query / metric library (analytics/pbp.py: play-by-play + ratings loaders)
+pll/season.py   season simulation: standings, 2025+ playoff format, player season totals
+pll/trends.py   slate trends (context only, never feeds a projection)
 pll/ratings.py  PAR player rating: points added per game above replacement (validated in research/ratings_eval.py)
 research/     walk-forward backtest, segment reviews and the write-ups behind the model
 tests/        model invariants, table-scope checks, headless render of every page

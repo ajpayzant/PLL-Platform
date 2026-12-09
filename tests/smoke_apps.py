@@ -77,9 +77,9 @@ def projections() -> None:
         return float([m.value for m in at.metric if m.label == "Score"][1])
     base = home_score(run("projections_app.py", "game", **cm))
     at = run("projections_app.py", "lineups", **cm)
-    off = [n for n in at.number_input if n.label == "Offence ×"][1]       # home team's form
+    off = [n for n in at.select_slider if n.label == "Offence"][1]       # home team's ratings form
     off.set_value(1.15)
-    [b for b in at.button if b.label == "Save lineup"][1].click()
+    [b for b in at.button if b.label == "Apply ratings & goalie"][1].click()
     at.run()
     check("lineups after save", at, need_tables=False)
     from pll import store
