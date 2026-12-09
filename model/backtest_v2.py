@@ -30,15 +30,44 @@ PROPS = ["goals", "assists", "points", "shots", "shots_on_goal", "two_point_goal
 KMAX = 30
 
 
-def run(seasons, n_sims, tag):
+def _prep():
     data = M.load_data()
     g, T, P = data
     P = P.sort_values(["player_id", "date"]).copy()
     for s in PROPS:
         P[f"naive_{s}"] = P.groupby("player_id")[s].transform(lambda x: x.shift(1).ewm(halflife=8, min_periods=1).mean())
+    return data, g, P
+
+
+def _worker(args):
+    weekends, n_sims = args
+    data, g, P = _prep()
+    return _run_weekends(data, g, P, weekends, n_sims)
+
+
+def run(seasons, n_sims, tag, workers=1):
+    data, g, P = _prep()
+    weekends = sorted(g[g.season.isin(seasons)].weekend.unique())
+    if workers > 1:
+        from concurrent.futures import ProcessPoolExecutor
+        chunks = [weekends[i::workers] for i in range(workers)]
+        games, players = [], []
+        with ProcessPoolExecutor(workers) as ex:
+            for gs, ps in ex.map(_worker, [(c, n_sims) for c in chunks]):
+                games += gs
+                players += ps
+    else:
+        games, players = _run_weekends(data, g, P, weekends, n_sims)
+    G, Pp = pd.DataFrame(games).sort_values(["weekend", "game_id"]), pd.DataFrame(players)
+    OUT.mkdir(exist_ok=True)
+    G.to_parquet(OUT / f"v2_{tag}_games.parquet", index=False)
+    Pp.to_parquet(OUT / f"v2_{tag}_players.parquet", index=False)
+    return summarize(G, Pp, tag)
+
+
+def _run_weekends(data, g, P, weekends, n_sims):
     games, players = [], []
     t0 = time.time()
-    weekends = sorted(g[g.season.isin(seasons)].weekend.unique())
     for wi, w in enumerate(weekends):
         wg = g[g.weekend == w]
         try:
@@ -55,7 +84,9 @@ def run(seasons, n_sims, tag):
             ag = gk[gk.team_id == r.away_team_id].sort_values("sf").player_id.tail(1).tolist()
             pr = model.project(r.home_team_id, r.away_team_id, str(r.date.date()),
                                hp.player_id.tolist(), ap.player_id.tolist(),
-                               hg[0] if hg else None, ag[0] if ag else None)
+                               hg[0] if hg else None, ag[0] if ag else None,
+                               positions=dict(zip(gp_.player_id.astype(str), gp_.pos)),
+                               playoff=(r.competition_type == "post"))
             games.append(dict(season=r.season, weekend=w, game_id=r.game_id, home=r.home_team_id, away=r.away_team_id,
                               p_home=pr.home_win_prob, p_home_analytic=float(M.norm.cdf(pr.margin / model._margin_sigma)),
                               pred_h=pr.home_scores, pred_a=pr.away_scores, pred_total=pr.total, pred_margin=pr.margin,
@@ -85,11 +116,7 @@ def run(seasons, n_sims, tag):
                         rec[f"ge{k}"] = float(ge[k])
                     players.append(rec)
         print(f"  weekend {wi + 1}/{len(weekends)} ({wg.season.iloc[0]})  {time.time() - t0:.0f}s", flush=True)
-    G, Pp = pd.DataFrame(games), pd.DataFrame(players)
-    OUT.mkdir(exist_ok=True)
-    G.to_parquet(OUT / f"v2_{tag}_games.parquet", index=False)
-    Pp.to_parquet(OUT / f"v2_{tag}_players.parquet", index=False)
-    return summarize(G, Pp, tag)
+    return games, players
 
 
 def _brier(p, y):
@@ -137,5 +164,6 @@ if __name__ == "__main__":
     ap.add_argument("--seasons", default="2023,2024,2025,2026")
     ap.add_argument("--sims", type=int, default=4000)
     ap.add_argument("--tag", default="main")
+    ap.add_argument("--workers", type=int, default=1)
     a = ap.parse_args()
-    run([int(x) for x in a.seasons.split(",")], a.sims, a.tag)
+    run([int(x) for x in a.seasons.split(",")], a.sims, a.tag, a.workers)

@@ -22,8 +22,16 @@ PLAYER LAYER (research/player_v2.py)
 
 SPECIALISTS (research/specialists*.py)
     saves   = calibrated blend of EB saves and E[opp SOG] x shrunk save% ; NB distribution
-    FO wins = E[draws] x log5(own shrunk FO%, opponent specialist FO%), calibrated ; draws NB, wins
-              beta-binomial (the per-game win rate varies, sd ~0.09)
+    FO wins = game draws x share x log5(own shrunk FO%, opponent specialist FO%). Game draws = a + b x
+              total scores (fitted; a draw opens each quarter and follows every goal) + small residual,
+              so in the simulation draws follow the simulated score; share ~ Binomial; wins beta-binomial.
+
+CALIBRATION FIXES (2026-12-08, research/SEGMENTS.md + research/CALIBRATION.md)
+    1 players with no PLL games use their roster position and a fitted debut prior (was: all "M")
+    2 FO draws tied to the game's scores, home/away specialist parameters kept separate
+    5 age: fitted log-linear decline past 30 (AGE_ADJ)
+    6 playoffs: total x multiplier from past playoff/regular scoring, shrunk to 1 (PLAYOFF_ADJ)
+    roster-sum weight in the game total 0.5 -> 0.25
 
 SIMULATION
     team scores ~ Normal(mu_h, mu_a) with sd from training, rounded, OT sudden victory (+1 to a winner
@@ -36,7 +44,9 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import warnings
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -71,7 +81,13 @@ SAVE_PRIOR_SHOTS = 400.0
 FO_PRIOR_DRAWS = 40.0
 FO_DRAWS_INTERCEPT, FO_DRAWS_PER_GOAL = 4.0, 0.99   # draws per game = 4 + 0.99 x total goals (measured)
 N_SIMS_DEFAULT = 10000
-BOTTOM_UP_W = 0.5         # weight of the roster-sum total in the game total
+AGE_ADJ = bool(int(os.environ.get("PLL_AGE", "1")))             # FIX 5: fitted age multiplier for players past 30 (the 10-game EWM lags their decline)
+AGE_STATS = ("goals", "assists", "points", "shots", "shots_on_goal", "two_point_goals", "ground_balls",
+             "caused_turnovers", "turnovers")
+AGE_SLOPES = (-0.06, -0.04, -0.02, 0.0, 0.02, 0.04)   # per year beyond the knot, log scale; fit picks one
+PLAYOFF_ADJ = bool(int(os.environ.get("PLL_PLAYOFF", "1")))         # FIX 6: playoff scoring multiplier, shrunk toward 1 (prior = PLAYOFF_PRIOR_GAMES)
+PLAYOFF_PRIOR_GAMES = 40
+BOTTOM_UP_W = 0.25        # weight of the roster-sum total (0.5 -> 0.25 after the debut-position fix: roster sum adds ~no accuracy, kept for lineup sensitivity)
 
 
 def _ewm_prior(v: pd.Series, key, hl: float, min_periods: int = 1) -> pd.Series:
@@ -137,6 +153,7 @@ class PlayerLine:
     pos: str
     mean: Dict[str, float]
     dist: Dict[str, np.ndarray] = field(repr=False, default_factory=dict)  # simulated draws per stat
+    extra: Dict[str, float] = field(default_factory=dict)   # FO specialist: win prob p, share of team draws
 
     def prob_over(self, stat: str, line: float) -> float:
         d = self.dist.get(stat)
@@ -185,6 +202,8 @@ class PLLModel:
         if len(g) < 40:
             raise ValueError("need at least 40 prior games to fit")
         self._g, self._T, self._P = g, T, P
+        if not hasattr(self, "_dob"):
+            self._dob = _dobs()
         self._fit_team_state(T)
         self._fit_game(g)
         self._fit_players(P, T)
@@ -255,6 +274,19 @@ class PLLModel:
         # than sqrt(2) x team sd would imply because the league scoring level drifts game to game)
         tres = F2.total - F2.lvl - tr.predict((F2[["off", "dfn"]] - self._tot_mu) / self._tot_sd)
         self._total_sigma = float(tres.tail(250).std())
+        # playoff scoring: past playoff totals vs the rolling regular-season level going into them
+        gs = g.sort_values("date")
+        lvl = gs.total.where(gs.competition_type == "regular").shift(1).rolling(TOTAL_LEVEL_GAMES, min_periods=10).apply(
+            lambda x: np.nanmean(x), raw=True)
+        po = gs.competition_type == "post"
+        ratio_sum, n_po = float((gs.total[po] / lvl[po]).dropna().sum()), int((gs.total[po] / lvl[po]).notna().sum())
+        self._playoff_mult = (ratio_sum + PLAYOFF_PRIOR_GAMES) / (n_po + PLAYOFF_PRIOR_GAMES) if PLAYOFF_ADJ else 1.0
+        # FO draws per game ~ a + b x total scores (a draw opens each quarter and follows every goal);
+        # residual sd for the simulation. (FIX 2: was fixed constants on the league goal level + Poisson.)
+        fo = g.h_faceoffs   # team faceoff rows carry the GAME's draw count (h == a), not one side's
+        ok = fo.notna() & g.total.notna()
+        self._fo_b, self._fo_a = (float(v) for v in np.polyfit(g.total[ok], fo[ok], 1))
+        self._fo_sd = float((fo[ok] - self._fo_a - self._fo_b * g.total[ok]).std())
         # 2pt share of goals, recent
         rt = self._T.sort_values("date").tail(240)
         self._two_pt_share = float(rt.two_point_goals.sum() / max(rt.goals.sum(), 1))
@@ -263,6 +295,7 @@ class PLLModel:
     def _player_frame(self, P):
         P = P.sort_values(["player_id", "date", "game_id"]).copy()
         P["n"] = P.groupby("player_id").cumcount().clip(upper=PLAYER_N_CAP)
+        P["age"] = (P.date - P.player_id.map(self._dob)).dt.days / 365.25
         for s in STATS:
             P[f"{s}_e"] = _ewm_prior(P[s], P.player_id, PLAYER_HL)
         return P
@@ -277,6 +310,9 @@ class PLLModel:
         tr = tr.merge(self._oa_pre, on=["game_id", "opponent_team_id", "pos"], how="left")
         tr = tr.merge(self._ctx_pre, on=["game_id", "team_id"], how="left")
         self._k, self._prior, self._beta, self._gamma, self._r = {}, {}, {}, {}, {}
+        self._debut = {}
+        self._roster_pos = _roster_positions()
+        self._age_old, self._age_young = {}, {}
         for s in STATS:
             pos_ok = ["G"] if s == "saves" else (["FO"] if s == "faceoffs_won" else SKATER_POS)
             d = tr[tr.pos.isin(pos_ok) & tr[s].notna()]
@@ -286,11 +322,20 @@ class PLLModel:
             if s == "faceoffs_won":
                 d = d[d.faceoffs >= 5]
             prior = d.groupby("pos")[s].mean().to_dict()
+            # debut prior: what players actually produced in their first PLL game, by position
+            # (falls back to the position prior where there are < 30 debuts)
+            db = Pf[(Pf.n == 0) & Pf.pos.isin(pos_ok) & Pf[s].notna()]
+            if s == "faceoffs_won":
+                db = db[db.faceoffs >= 5]
+            dbg = db.groupby("pos")[s].agg(["mean", "size"])
+            self._debut[s] = {p_: (m_ if c_ >= 30 else prior.get(p_)) for p_, (m_, c_) in dbg.iterrows()}
             kmap = {}
             for pos, gg in d.groupby("pos"):
                 kmap[pos] = min(K_GRID, key=lambda k: _dev(gg[s].to_numpy(), _eb(gg, s, {pos: k}, prior)))
             self._k[s], self._prior[s] = kmap, prior
             base = _eb(d, s, kmap, prior)
+            first = (d.n == 0).to_numpy()
+            base[first] = d.pos[first].map(self._debut[s]).fillna(d.pos[first].map(prior)).to_numpy(dtype=float)
             oa = d[f"oa_{s}"].fillna(1.0).to_numpy()
             ctx = d[f"ctx_{s}"].fillna(1.0).to_numpy()
             y = d[s].to_numpy()
@@ -298,6 +343,16 @@ class PLLModel:
             gam = min((0, .25, .5, .75, 1.0), key=lambda c: _dev(y, base * oa ** beta * ctx ** c))
             self._beta[s], self._gamma[s] = beta, gam
             mu = base * oa ** beta * ctx ** gam
+            # age: log-linear decline past 30, slope picked by deviance from a small grid;
+            # 0 if no slope beats none. Unknown DOB -> no adjustment.
+            if AGE_ADJ and s in AGE_STATS:
+                age = d.age.to_numpy(dtype=float)
+                old = np.nan_to_num(np.clip(age - 30, 0, None))
+                yng = np.nan_to_num(np.clip(25 - age, 0, None))
+                ao = min(AGE_SLOPES, key=lambda a: _dev(y, mu * np.exp(a * old)))
+                ay = 0.0   # under-25 term tested: fitted sign contradicted the residuals and was within noise -> off
+                self._age_old[s], self._age_young[s] = ao, ay
+                mu = mu * np.exp(ao * old + ay * yng)
             rr = {}
             for pos in d.pos.unique():
                 sel = (d.pos == pos).to_numpy()
@@ -386,12 +441,17 @@ class PLLModel:
     def project(self, home: str, away: str, date: Optional[str] = None,
                 home_players: Optional[List[str]] = None, away_players: Optional[List[str]] = None,
                 home_goalie: Optional[str] = None, away_goalie: Optional[str] = None,
-                adjust: Optional[Dict[str, Dict[str, float]]] = None, sims: bool = True) -> GameProjection:
+                adjust: Optional[Dict[str, Dict[str, float]]] = None, sims: bool = True,
+                positions: Optional[Dict[str, str]] = None, playoff: bool = False) -> GameProjection:
         """home_players / away_players: player_ids dressing (default: everyone who played for the team in
-        its last game). adjust: {team_id: {"off": mult, "def": mult}} manual levers on scores."""
+        its last game). adjust: {team_id: {"off": mult, "def": mult}} manual levers on scores.
+        positions: {player_id: pos} for players with no PLL games (gameday / current roster position);
+        defaults to the roster tables, then "M"."""
         if not self.fitted:
             raise RuntimeError("call fit() first")
+        self._positions = positions or {}
         date = date or str(self.as_of.date())
+        self._proj_date = pd.Timestamp(date)
         season = pd.Timestamp(date).year
         adjust = adjust or {}
         hs, as_ = self._team_post(home, season), self._team_post(away, season)
@@ -413,6 +473,8 @@ class PLLModel:
         bu_h, bu_a = bu_h * self._bu_scale, bu_a * self._bu_scale
         if bu_h > 0 and bu_a > 0:
             total = (1 - BOTTOM_UP_W) * total + BOTTOM_UP_W * (bu_h + bu_a)
+        if playoff:
+            total *= self._playoff_mult
         mu_h, mu_a = (total + margin) / 2, (total - margin) / 2
         for tid, side in ((home, "h"), (away, "a")):
             a = adjust.get(tid, {})
@@ -430,6 +492,9 @@ class PLLModel:
                                         top_down_total=top_total, bottom_up_home=bu_h, bottom_up_away=bu_a))
         self._reconcile(ph, mu_h)
         self._reconcile(pa, mu_a)
+        for p_ in ph + pa:
+            if "p" in p_.extra:
+                p_.mean["faceoffs_won"] = p_.extra["share"] * (self._fo_a + self._fo_b * total) * p_.extra["p"]
         if sims:
             self._simulate(gp, ph, pa)
         else:
@@ -457,8 +522,9 @@ class PLLModel:
             if pid in st.index:
                 r = st.loc[pid]
                 name, pos, n = r.full_name, r.pos, float(r.n)
-            else:   # unknown player (rookie): position prior only
-                r, name, pos, n = None, pid, "M", 0.0
+            else:   # no PLL games yet: debut prior for his roster position (FIX 1: was always "M")
+                r, name, n = None, pid, 0.0
+                pos = self._positions.get(pid) or self._roster_pos.get(pid, "M")
             if pos == "G" and pid != goalie:
                 continue
             means = {}
@@ -471,21 +537,28 @@ class PLLModel:
                 if prior is None:
                     continue
                 k = self._k[s].get(pos, 4.0)
-                e = r[f"{s}_e"] if r is not None and pd.notna(r[f"{s}_e"]) else prior
-                base = (n * e + k * prior) / (n + k)
+                if r is None:
+                    base = self._debut[s].get(pos, prior)
+                else:
+                    e = r[f"{s}_e"] if pd.notna(r[f"{s}_e"]) else prior
+                    base = (n * e + k * prior) / (n + k)
                 oa = self._oa_post[s].get((oid, pos), 1.0)
                 c = ctxp[s]
                 f = c["f"].get(tid, c["lg"])
                 tp = f + c["a"].get(oid, c["lg"]) - c["lg"]
                 ctx = float(np.clip(tp / f if f > 0 else 1.0, 0.7, 1.4))
                 means[s] = base * oa ** self._beta[s] * ctx ** self._gamma[s]
+                if s in self._age_old and pid in self._dob.index:
+                    age = (self._proj_date - self._dob[pid]).days / 365.25
+                    means[s] *= float(np.exp(self._age_old[s] * max(age - 30, 0) + self._age_young[s] * max(25 - age, 0)))
             if pos == "G":
                 means["saves"] = self._goalie_saves(pid, tid, oid, means.get("saves"))
+            extra = {}
             if pid == fo_main:
                 means["faceoffs_won"], extra = self._fo_wins(pid, tid, oid, ids)
             elif "faceoffs_won" in means and pos != "FO":
                 means.pop("faceoffs_won")
-            out.append(PlayerLine(pid, name, tid, pos, means))
+            out.append(PlayerLine(pid, name, tid, pos, means, extra=extra or {}))
         # reconcile scoring to the team's projected scores (goal-points)
         sk = [p for p in out if "goals" in p.mean]
         self._raw_goalpts = sum(p.mean["goals"] + p.mean.get("two_point_goals", 0) for p in sk)
@@ -550,10 +623,9 @@ class PLLModel:
             q = pct(str(last.player_id))
         pm = p * (1 - q) / (p * (1 - q) + q * (1 - p))
         share = float(np.clip(fs.loc[pid, "share"], 0.3, 1.0)) if pid in fs.index else 0.8
-        draws = share * (FO_DRAWS_INTERCEPT + FO_DRAWS_PER_GOAL * self._goals_level())
-        self._fo_p = pm
-        self._fo_share = share
-        return draws * pm, None
+        # provisional mean at the league scoring level; project() re-sets it from this game's projected total
+        draws = share * (self._fo_a + self._fo_b * self._total_level)
+        return draws * pm, dict(p=pm, share=share)
 
     def _goals_level(self):
         g = self._g.sort_values("date").tail(TOTAL_LEVEL_GAMES)
@@ -561,7 +633,7 @@ class PLLModel:
 
     # ------------------------------------------------------------------ simulation
     def _simulate(self, gp: GameProjection, ph: List[PlayerLine], pa: List[PlayerLine]):
-        rng = np.random.default_rng([self.seed, abs(hash((gp.home, gp.away, gp.date))) % (2 ** 31)])
+        rng = np.random.default_rng([self.seed, zlib.crc32(f'{gp.home}|{gp.away}|{gp.date}'.encode())])
         n = self.n_sims
         # correlated-free normal team scores (home/away scores are uncorrelated in PLL data: r = 0.02)
         # total and margin get independent normal shocks with their own training residual sds, so the total
@@ -577,12 +649,14 @@ class PLLModel:
         sa = sa + (tie & ~hw)
         gp.sims_home, gp.sims_away = sh, sa
         gp.home_win_prob = float(np.mean(sh > sa))   # one distribution for ML / spread / total
+        # game faceoffs follow this sim's total scores (+ fitted residual noise), shared by both specialists
+        game_fo = np.maximum(np.round(self._fo_a + self._fo_b * (sh + sa) + rng.normal(0, self._fo_sd, n)), 0).astype(int)
         for players, scores, mu in ((ph, sh, gp.home_scores), (pa, sa, gp.away_scores)):
             ratio = scores / max(mu, 0.1)   # how this sim's team output compares with the projection
-            self._sim_team(players, ratio, rng)
+            self._sim_team(players, ratio, rng, game_fo)
         gp.players = ph + pa
 
-    def _sim_team(self, players: List[PlayerLine], ratio: np.ndarray, rng):
+    def _sim_team(self, players: List[PlayerLine], ratio: np.ndarray, rng, game_fo: Optional[np.ndarray] = None):
         n = len(ratio)
         for p in players:
             for s, m in p.mean.items():
@@ -599,11 +673,11 @@ class PLLModel:
                 else:
                     mu = np.full(n, m)
                 mu = np.clip(mu, 1e-3, None)
-                if s == "faceoffs_won" and p.pos == "FO":
-                    draws_mu = m / max(self._fo_p, 0.05)
-                    draws = rng.poisson(draws_mu, n)
+                if s == "faceoffs_won" and "p" in p.extra and game_fo is not None:
+                    fp, sh_ = p.extra["p"], p.extra["share"]
+                    draws = rng.binomial(game_fo, sh_)
                     c = self._fo_conc
-                    pp = rng.beta(self._fo_p * c, (1 - self._fo_p) * c, n)
+                    pp = rng.beta(fp * c, (1 - fp) * c, n)
                     p.dist[s] = rng.binomial(draws, pp).astype(float)
                     continue
                 # NB: dispersion r is for the total variation around the mean; with the team ratio already
@@ -626,6 +700,31 @@ class PLLModel:
 
 
 # ======================================================================== helpers
+def _dobs(path: Path = DATA) -> pd.Series:
+    try:
+        b = pd.read_parquet(path / "player_bios.parquet")
+        return pd.Series(pd.to_datetime(b.dob, errors="coerce").to_numpy(), index=b.player_id.astype(str)).dropna()
+    except Exception as e:
+        log.warning("player DOBs unavailable: %s", e)
+        return pd.Series(dtype="datetime64[ns]")
+
+
+def _roster_positions(path: Path = DATA) -> Dict[str, str]:
+    """Roster-listed position per player (latest season roster, else current bio). Used only for players
+    with no PLL games, so a debuting defender is not priced as a midfielder."""
+    out: Dict[str, str] = {}
+    ok = {"A", "M", "SSDM", "LSM", "D", "G", "FO"}
+    try:
+        b = pd.read_parquet(path / "player_bios.parquet")
+        out.update({str(i): p for i, p in zip(b.player_id, b.current_position) if p in ok})
+        r = pd.read_parquet(path / "player_season_rosters.parquet").sort_values("season")
+        out.update({str(i): p for i, p in zip(r.player_id, r.position) if p in ok})
+    except Exception as e:  # tables optional
+        log.warning("roster positions unavailable: %s", e)
+    return out
+
+
+
 def _dev(y, m):
     m = np.clip(m, 1e-3, None)
     return float(np.mean(m - y * np.log(m)))
