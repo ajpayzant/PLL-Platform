@@ -627,7 +627,12 @@ class PLLModel:
         for pid in ids:
             if pid in st.index:
                 r = st.loc[pid]
-                name, pos, n = r.full_name, r.pos, float(r.n)
+                # a position change (user override: a midfielder playing attack, an LSM at close D) moves the
+                # position he's shrunk toward and the opponent / context factors; his own rates still lead,
+                # weighted by how much he has played. Goalie <-> skater changes are not allowed.
+                pos_ov = self._positions.get(pid)
+                ok = pos_ov and (pos_ov == "G") == (r.pos == "G")
+                name, pos, n = r.full_name, (pos_ov if ok else r.pos), float(r.n)
             else:   # no PLL games yet: debut prior for his roster position (FIX 1: was always "M")
                 r, name, n = None, pid, 0.0
                 pos = self._positions.get(pid) or self._roster_pos.get(pid, "M")

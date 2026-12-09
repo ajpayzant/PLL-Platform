@@ -134,6 +134,35 @@ def projections() -> None:
     print(f"  {'ok  ' if ok else 'FAIL'} season override: {wat_wins(at0)} -> WAT +2 -> cleared")
     if not ok:
         fails.append("season override")
+    # Teams depth chart: a saved position change survives "Save depth chart", "Back to the model's" clears it
+    tb = L.player_table(m).drop_duplicates("player_id").set_index("player_id")
+    mid = next(p for p in h.players if tb.pos.get(p) == "M")
+    S.save_overrides(yr, {"positions": {mid: "A"}})
+    at = run("projections_app.py", "season_overrides", day=d, sov_team_pick="WAT")
+    check("teams depth chart (with a position change)", at, need_tables=False)
+    [b for b in at.button if b.label == "Save depth chart"][0].click()
+    at.run()
+    o1 = S.load_overrides(yr)
+    [b for b in at.button if b.label == "Back to the model's"][0].click()
+    at.run()
+    o2 = S.load_overrides(yr)
+    ok = o1.get("positions") == {mid: "A"} and len(o1.get("depth", {}).get("WAT", [])) >= 17 and o2 == {}
+    print(f"  {'ok  ' if ok else 'FAIL'} teams depth chart: M->A kept on save "
+          f"({len(o1.get('depth', {}).get('WAT', []))} dressed), cleared on reset")
+    if not ok:
+        fails.append("teams depth chart")
+    S.save_overrides(yr, {})
+    # game lineup position change: a midfielder at attack scores more, the team score barely moves
+    h3 = L.default_lineup(m, None, "WAT")
+    h3.positions = {mid: "A"}
+    gp3 = L.project(m, h3, a, d)
+    p0 = next(p for p in gp0.players if p.player_id == mid)
+    p3 = next(p for p in gp3.players if p.player_id == mid)
+    ok = p3.pos == "A" and p3.mean["points"] > p0.mean["points"] and abs(gp3.home_scores - gp0.home_scores) < 0.3
+    print(f"  {'ok  ' if ok else 'FAIL'} lineup position: {p0.name} {p0.pos}->{p3.pos} team {gp0.home_scores:.3f}->{gp3.home_scores:.3f} points {p0.mean['points']:.2f} -> "
+          f"{p3.mean['points']:.2f}")
+    if not ok:
+        fails.append("lineup position")
 
 
 def analytics() -> None:

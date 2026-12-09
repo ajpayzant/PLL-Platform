@@ -930,12 +930,14 @@ def lineup_panel(day: str, gid, lu: L.Lineup, tbl: pd.DataFrame, t: pd.DataFrame
     with st.form(key=f"{key}_form", border=False):
         edited = st.data_editor(
             t, key=f"{key}_table", hide_index=True, width="stretch", height=ui.fit_height(len(t)),
-            disabled=["Pos", "Player", "Inj", "Proj", "Share"],
+            disabled=["Player", "Inj", "Proj", "Share"],
             column_order=["Dress", "Pos", "Player"] + ([] if len(t) and t.Inj.eq("").all() else ["Inj"])
             + ["Proj", "Share", "Rating"],
             column_config={
                 "Dress": st.column_config.CheckboxColumn("✓", width=36, help="Untick to scratch"),
-                "Pos": st.column_config.TextColumn("Pos", width=48, help=POS_HELP),
+                "Pos": st.column_config.SelectboxColumn(
+                    "Pos", options=list(POS_ORDER), required=True, width=70,
+                    help="Change where he plays tonight (M → A, M ↔ SSDM, LSM ↔ D...). " + POS_HELP),
                 "Player": st.column_config.TextColumn("Player", width=125),
                 "Inj": st.column_config.TextColumn("Inj", width=52, help="Current-roster injury status"),
                 "Proj": st.column_config.TextColumn("Proj", width=78,
@@ -945,8 +947,8 @@ def lineup_panel(day: str, gid, lu: L.Lineup, tbl: pd.DataFrame, t: pd.DataFrame
                 "Rating": st.column_config.SelectboxColumn(
                     "Rating", options=list(RATINGS) + (sorted(set(t.Rating) - set(RATINGS)) if len(t) else []),
                     width=130, required=True,
-                    help="Scale his whole projection; teammates absorb the difference. Any % or stat-by-stat "
-                         "changes: Players tab (✱ = has stat-group changes)."),
+                    help="% of the model's projection (100 = model). Scoring is shared with teammates, so 120 "
+                         "nets about +15%. Any % or stat-by-stat: Players tab (✱ = has stat-group changes)."),
                 "player_id": None})
         cur = set(t.player_id) if len(t) else set()
         own = tbl[(tbl.current_team == team) & ~tbl.index.isin(cur)].sort_values(["pos", "name"])
@@ -981,7 +983,14 @@ def lineup_panel(day: str, gid, lu: L.Lineup, tbl: pd.DataFrame, t: pd.DataFrame
                 adj[r.player_id] = {**old, "all": float(pct) / 100}
             elif pct != 100:
                 adj[r.player_id] = float(pct) / 100
-        _save_lu(gid, day, lu, f"Saved {team} lineup", players=ids, adj=adj)
+        # positions: keep only real changes, never goalie <-> skater
+        pos = {p: v for p, v in lu.positions.items() if p not in set(edited.player_id)}
+        for _, r in keep.iterrows():
+            nat = tbl.pos.get(r.player_id, r.Pos)
+            if r.Pos != nat and (r.Pos == "G") == (nat == "G"):
+                pos[r.player_id] = r.Pos
+        _save_lu(gid, day, lu, f"Saved {team} lineup", players=ids, adj=adj,
+                 positions={p: v for p, v in pos.items() if p in ids})
     if scratch:
         _save_lu(gid, day, lu, f"Scratched {len(hurt)} injured from {team}",
                  players=[p for p in lu.players if p not in set(hurt.player_id)])
@@ -1090,8 +1099,9 @@ def player_overrides(day: str, gid, lu: L.Lineup, tbl: pd.DataFrame, t: pd.DataF
                 "FO / Saves %": st.column_config.NumberColumn(help="Faceoff wins (FO) or saves (G)", **pct),
                 "player_id": None, "role": None})
         go = st.form_submit_button("Apply player overrides", type="primary", width="stretch")
-    st.caption("100 = model. Overall and group % multiply (90 × 120 ≈ +8% points). Scoring changes shift points "
-               "between teammates; the team score moves only with team overrides.")
+    st.caption("Every number is a % of the model: 100 = no change, 120 = 20% more, 80 = 20% less. Overall and group % "
+               "multiply (90 × 120 = 108%). Scoring is shared out among teammates, so the team score only moves with "
+               "the Team tab. Full guide: 'How overrides work' at the top of the page.")
     if go:
         adj = {}
         for _, r in ed.iterrows():
@@ -1124,6 +1134,10 @@ def _changes(lu: L.Lineup, default: L.Lineup, tbl: pd.DataFrame) -> list:
                                           adj={k: v for k, v in lu.adj.items() if k != p})))
     for p in [p for p in default.players if p not in lu.players]:
         out.append(("Scratched", nm(p), dict(players=lu.players + [p])))
+    for p, v in lu.positions.items():
+        if v != tbl.pos.get(p, v):
+            out.append(("Position", f"{nm(p)}: {tbl.pos.get(p)} → {v}",
+                        dict(positions={k: x for k, x in lu.positions.items() if k != p})))
     for p, v in lu.adj.items():
         if not L.adj_is_default(v):
             out.append(("Player", f"{nm(p)}: {_adj_text(v)}", dict(adj={k: x for k, x in lu.adj.items() if k != p})))
@@ -1200,26 +1214,56 @@ def page_lineups():
     base = _project(day, _lu_key(hd), _lu_key(ad), playoff, LINEUP_SIMS, _mtime()) \
         if (hl.source == "override" or al.source == "override") else pr
     st.html(ui.CSS + LINEUP_CSS + matchup_card(pr, base, hl, al))
+    with st.expander("How overrides work: what the numbers mean and how to change them", icon=":material/help:"):
+        st.markdown(OVERRIDE_HELP)
     tbl = players(day)
     left, right = st.columns(2, gap="large")
     with left:
         team_editor(day, gid, al, ad, tbl, pr["players"][pr["players"].Team == away], pr["mu_a"], base["mu_a"])
     with right:
         team_editor(day, gid, hl, hd, tbl, pr["players"][pr["players"].Team == home], pr["mu_h"], base["mu_h"])
-    with st.expander("How lineups and overrides work"):
-        st.markdown(OVERRIDE_HELP)
 
 
 OVERRIDE_HELP = """
-- **Default lineup:** the PLL gameday roster when published (usually the day before), else the team's last game
-  minus players listed Out / IR. Players with no PLL games get the debut projection for their roster position.
-- **Player overrides:** Rating / Overall % scales his whole projection; Scoring %, Shots %, GB & CT % and FO / Saves %
-  scale one group. Scoring changes are shared out with teammates, so the team's score doesn't move.
-- **Team overrides:** offence multiplies the team's score, defence the opponent's; margin adds goals to the margin
-  (total unchanged); pace scales the total (margin unchanged); faceoff % sets the specialist's win rate; save %
-  sets the goalie's save rate and moves the opponent's score with it.
-- Overrides save for this game only (Season overrides are separate, under Season). Lineups simulates 4,000
-  times for speed; Game, Slate and the BOSS file use the full 10,000.
+**Every number is a percentage of the model. 100 = leave it alone.** 120 means "20% more than the model
+expects", 80 means "20% less". Nothing is a 0-100 grade of how good a player is.
+
+**Lineup tab: who dresses, where, and a quick rating**
+- **✓** untick to scratch a player; **Add players** to dress someone else (his own team first, then the league).
+- **Pos** where he plays tonight. Players do move: midfielders slide to attack, offensive midfielders run SSDM
+  shifts and the other way round, LSMs drop to close defence and defenders pick up a long pole. His own stats
+  still lead; the new position changes which group he is compared with and his role (a pole at D is a
+  ground-ball and caused-turnover player, a midfielder at attack shoots a bit more). The fewer games he has
+  played, the more the position matters.
+- **Rating** a quick preset for his whole projection: Featured 120, Hot 110, Model 100, Limited 90,
+  Out of form 80, Spot role 60 (a part-time or limited-minutes night).
+
+**How a rating plays out.** The team's score is fixed by the team model, so scoring is *shared out*. Bump one
+attackman to 120 and his goals and assists rise, then the whole roster is scaled back so the team still scores
+what it was projected to. He ends up roughly +15% and each teammate gives back a little. Ground balls, caused
+turnovers, faceoffs and saves are not shared, so a 120 on those is a plain +20%. **To make the whole team
+score more, use the Team tab**, not player ratings.
+
+**Players tab: fine-tuning one stat group (all 100 = model)**
+- **Overall %** the same as Rating, but any number from 30 to 170.
+- **Scoring %** goals, assists and points. **Shots %** shots and shots on goal.
+  **GB & CT %** ground balls and caused turnovers. **FO / Saves %** faceoff wins (FO) or saves (G).
+- They multiply: Overall 90 with Scoring 120 is 0.9 x 1.2 = 108% on his scoring. Examples: a shooter who
+  will get more looks, Shots 115; a pole drawing the other team's best attackman, GB & CT 110;
+  a FOGO facing an elite specialist, FO 85.
+
+**Team tab: the team's score and the game total**
+- **Offence** +5% multiplies this team's projected score by 1.05 (about +0.6 goals on a 12-goal projection).
+- **Defence** moving right means a better defence: +5% takes 5% off the *opponent's* score.
+- **Margin (goals)** +1 adds half a goal to this team and takes half a goal off the opponent. The total doesn't move.
+- **Pace** scales both teams' scores (the game total); the margin doesn't move.
+- **Faceoff win %** replaces the specialist's model win rate tonight (shown under the box). 0 = model.
+- **Save %** replaces the starter's model save rate. It moves his saves and the opponent's score. 0 = model.
+- **Starting goalie** picks who starts; "Model picks" uses the most recent starter.
+
+**Saving.** Each tab has its own Save / Apply button, and every change is listed under **Changes** with an
+Undo button. Overrides cover this game only (whole-season changes live under Season › Teams). They feed every
+page and the BOSS file. Lineups simulates 4,000 times for speed; Game, Slate and BOSS use the full 10,000.
 """
 
 
@@ -1838,6 +1882,18 @@ FIELD_CSS = """<style>
 .fld-leg {display:flex; gap:14px; flex-wrap:wrap; font-size:.75rem; color:var(--ink2); margin:6px 0 2px;}
 .fld-leg i {display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:4px; vertical-align:-1px;}
 </style>"""
+DEPTH_CSS = """<style>
+.dcs {display:flex; gap:8px; flex-wrap:wrap; margin:4px 0 8px;}
+.dc {border:1px solid var(--line); border-radius:999px; padding:3px 11px; font-size:.82rem; color:var(--ink);
+  background:var(--card); font-variant-numeric:tabular-nums;}
+.dc b {margin-right:4px;} .dc i {font-style:normal; color:var(--ink2);}
+.dc.ok {background:var(--green-bg); border-color:var(--green-line); color:var(--green-ink);}
+.dc.warn {background:var(--amber-bg); border-color:var(--amber-line); color:var(--amber-ink);}
+.dc.bad {background:#fdecea; border-color:#f5c6c0; color:#a5281b;}
+.st-dark .dc.bad {background:#3a1a17; border-color:#6b2a22; color:#f3a093;}
+.dc.tot {margin-left:6px;} .dc.g {color:var(--ink2);}
+.dmv {font-size:.8rem; color:var(--ink2); margin:0 0 6px;} .dmv b {color:var(--ink);}
+</style>"""
 POS_COLOR = {"A": "#d9534f", "M": "#2a78d6", "FO": "#8e44ad", "SSDM": "#16a085", "LSM": "#e67e22", "D": "#34495e",
              "G": "#1d1d1b"}
 # where each position group sits on the field (x %, list of y % by slot); attack on the left
@@ -1887,7 +1943,7 @@ def field_html(ids: list, tbl: pd.DataFrame, pl: pd.DataFrame, left_t: int, game
 def _n_season_ov(ov: dict) -> int:
     return (sum(len(v) for v in (ov.get("team") or {}).values()) + len(ov.get("moves") or {}) +
             len(ov.get("depth") or {}) + len(ov.get("games") or {}) + len(ov.get("rating") or {}) +
-            len(ov.get("starts") or {}))
+            len(ov.get("starts") or {}) + len(ov.get("positions") or {}))
 
 
 def _save_season(year: int, ov: dict, msg: str):
@@ -1909,7 +1965,7 @@ def _team_changes(ov: dict, team: str, tbl: pd.DataFrame) -> int:
     n = len((ov.get("team") or {}).get(team, {})) + int(team in (ov.get("depth") or {})) + \
         int(team in (ov.get("starts") or {}))
     n += sum(1 for p_, to in (ov.get("moves") or {}).items() if to == team or tbl.team_id.get(p_) == team)
-    for k in ("games", "rating"):
+    for k in ("games", "rating", "positions"):
         n += sum(1 for p_ in (ov.get(k) or {}) if tbl.current_team.get(p_) == team)
     return n
 
@@ -1943,6 +1999,10 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
     for p_, to in moves.items():
         if p_ in tbl.index:
             tbl.at[p_, "current_team"] = to
+    natural = tbl.pos.to_dict()                      # where he has played; "Plays as" may differ
+    for p_, pos_ in (ov.get("positions") or {}).items():
+        if p_ in tbl.index and (tbl.at[p_, "pos"] == "G") == (pos_ == "G"):
+            tbl.at[p_, "pos"] = pos_
     teams = sorted(sp.teams.team)
     nm = tbl.name.to_dict()
     team_ov = ov.get("team") or {}
@@ -1983,42 +2043,88 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
     par = S.player_value(m)
     custom = team_ in (ov.get("depth") or {})
 
-    # ---- depth chart by position group
+    # ---- depth chart: one board, dress / position per player, live position counts
     with t_depth:
-        st.caption(f"Who dresses for the remaining {left_t} games, by position. A usual game-day shape is "
-                   + ", ".join(f"{k} {v}" for k, v in S.POS_SHAPE.items() if k != "G")
-                   + " (17 skaters) plus a goalie; set goalie starts on the Goalies tab. "
-                   + ("Using your depth chart." if custom else "Using the model's: best healthy players by position."))
-        with st.form("sov_depth"):
-            pick = {}
-            cols = st.columns(3)
-            for i, pos in enumerate([p for p in S.POS_SHAPE if p != "G"]):
-                cand = roster[roster.pos == pos]
-                others = [p for p in ids if tbl.pos.get(p) == pos and p not in cand.index]  # signed from elsewhere
-                opts = sorted(list(cand.index) + others, key=lambda p: -par.get(p, -9))
-                cur_ = [p for p in ids if p in opts]
-
-                def lab(p, pos=pos):
-                    inj = {"O": " · Out", "IR": " · IR", "D": " · Doubtful", "Q": " · Questionable"}.get(tbl.injury.get(p, ""), "")
-                    v = par.get(p)
-                    return f"{nm.get(p, p)}" + (f" ({v:+.2f})" if v is not None else " (new)") + inj
-                pick[pos] = cols[i % 3].multiselect(
-                    f"{LONG_POS.get(pos, pos)} · usual {S.POS_SHAPE[pos]}", opts, default=cur_, format_func=lab,
-                    key=f"sov_dp_{team_}_{pos}", placeholder="Nobody")
-            b1, b2 = st.columns([3, 1])
-            go = b1.form_submit_button("Save depth chart", type="primary", width="stretch", icon=":material/save:")
-            rs = b2.form_submit_button("Back to the model's", width="stretch", icon=":material/restart_alt:")
-        st.caption("In brackets: the player's value, career goals of margin per game above a replacement player. "
-                   "Team strength moves by the value of who you add or drop.")
+        skater_pos = [p for p in S.POS_SHAPE if p != "G"]
+        pool = [p for p in dict.fromkeys(list(roster.index) + ids) if tbl.pos.get(p) != "G"]
+        dkey = f"sov_depth_{team_}"
+        base = pd.DataFrame({
+            "Dress": [p in ids for p in pool],
+            "Plays as": [tbl.pos.get(p, "M") for p in pool],
+            "Player": [nm.get(p, p) for p in pool],
+            "Natural": [natural.get(p, tbl.pos.get(p, "")) for p in pool],
+            "Status": [{"O": "Out", "IR": "IR", "D": "Doubtful", "Q": "Questionable"}.get(tbl.injury.get(p, ""), "")
+                       for p in pool],
+            "Value": [par.get(p, np.nan) for p in pool],
+            "Season proj": [(lambda s_, lab_: f"{pl[s_].get(p, np.nan):.0f} {lab_}" if p in ids and s_ in pl and
+                             pd.notna(pl[s_].get(p, np.nan)) else "")(*ROLE_SEASON.get(tbl.pos.get(p, "M"), ("points", "PTS")))
+                            for p in pool],
+            "player_id": pool})
+        base["_o"] = base["Plays as"].map(POS_ORDER).fillna(9)
+        base = base.sort_values(["Dress", "_o", "Value"], ascending=[False, True, False]).drop(columns="_o") \
+            .reset_index(drop=True)
+        # live state: the editor's pending edits, applied to the base table (no form, so the counts update as you go)
+        cur = base.copy()
+        for i, chg in (st.session_state.get(dkey, {}) or {}).get("edited_rows", {}).items():
+            for c, v in chg.items():
+                if int(i) < len(cur) and c in cur:
+                    cur.at[int(i), c] = v
+        dressed = cur[cur.Dress]
+        counts = dressed["Plays as"].value_counts().to_dict()
+        chips = []
+        for pos in skater_pos:
+            n, want = counts.get(pos, 0), S.POS_SHAPE[pos]
+            kind = "ok" if n == want else ("warn" if abs(n - want) == 1 else "bad")
+            chips.append(f"<span class='dc {kind}'><b>{pos}</b> {n}<i>/{want}</i></span>")
+        n_sk = len(dressed)
+        tot_kind = "ok" if n_sk == 17 else ("warn" if abs(n_sk - 17) <= 1 else "bad")
+        moved = cur[cur.Dress & (cur["Plays as"] != cur.Natural)]
+        src_lab = "Your depth chart" if custom else "Model's depth chart"
+        st.html(ui.CSS + DEPTH_CSS + f"<div class='dcs'>{''.join(chips)}<span class='dc {tot_kind} tot'><b>Skaters</b> "
+                f"{n_sk}<i>/17</i></span><span class='dc g'><b>G</b> set on Goalies</span><span class='dc g'>{src_lab}</span></div>"
+                + ("<div class='dmv'>Out of position: " + ", ".join(
+                    f"{esc(x.Player)} <b>{esc(x.Natural)}→{esc(x['Plays as'])}</b>" for _, x in moved.iterrows())
+                   + "</div>" if len(moved) else ""))
+        ed = st.data_editor(
+            base, key=dkey, hide_index=True, width="stretch", height=min(760, ui.fit_height(len(base))),
+            disabled=["Player", "Natural", "Status", "Value", "Season proj"],
+            column_config={
+                "player_id": None,
+                "Dress": st.column_config.CheckboxColumn("Dress", width=62, help="Plays in the remaining games"),
+                "Plays as": st.column_config.SelectboxColumn(
+                    "Plays as", options=skater_pos, required=True, width=95,
+                    help="The position he plays this season. Common moves: M ↔ A, offensive M ↔ SSDM, LSM ↔ D. "
+                         "His own stats still lead; the position changes who he's compared with and his role."),
+                "Player": st.column_config.TextColumn(width=170),
+                "Natural": st.column_config.TextColumn("Usual pos", width=80, help="Where he has played"),
+                "Status": st.column_config.TextColumn(width=95),
+                "Value": st.column_config.NumberColumn(format="%+.2f", width=70,
+                                                       help="Career goals of margin per game above a replacement player"),
+                "Season proj": st.column_config.TextColumn(width=95, help="Projected season total (dressed players)")})
+        b1, b2 = st.columns([3, 1])
+        go = b1.button("Save depth chart", type="primary", width="stretch", icon=":material/save:", key=f"sov_dsave_{team_}")
+        rs = b2.button("Back to the model's", width="stretch", icon=":material/restart_alt:", key=f"sov_dreset_{team_}")
+        st.caption("Tick who dresses and pick the position each player plays. The chips above count the dressed "
+                   "players against a usual game day (A 3 · M 5 · FO 1 · SSDM 3 · LSM 2 · D 3). Moving a player changes "
+                   "his role, not his talent: a midfielder at attack keeps his own scoring rate, nudged toward attack "
+                   "norms, and more so the fewer games he has played.")
         if go:
+            keep = ed[ed.Dress]
             gks = [p for p in ids if tbl.pos.get(p) == "G"]
-            dressed = [p for v in pick.values() for p in v] + gks
             new = json.loads(json.dumps(ov))
-            new.setdefault("depth", {})[team_] = dressed
-            _save_season(year, new, f"Saved {L.team_name(team_)} depth chart ({len(dressed)} dressed)")
+            new.setdefault("depth", {})[team_] = list(keep.player_id) + gks
+            pos_new = {k: v for k, v in (new.get("positions") or {}).items() if k not in set(ed.player_id)}
+            for _, x in ed.iterrows():
+                if x["Plays as"] != natural.get(x.player_id, x.Natural):
+                    pos_new[x.player_id] = x["Plays as"]
+            new["positions"] = pos_new
+            st.session_state.pop(dkey, None)
+            _save_season(year, new, f"Saved {L.team_name(team_)} depth chart ({len(keep)} skaters)")
         if rs:
             new = json.loads(json.dumps(ov))
             new["depth"] = {k: v for k, v in (new.get("depth") or {}).items() if k != team_}
+            new["positions"] = {k: v for k, v in (new.get("positions") or {}).items() if k not in set(pool)}
+            st.session_state.pop(dkey, None)
             _save_season(year, new, f"{L.team_name(team_)} depth chart back to the model's")
 
     # ---- games played and ratings, every dressed skater
@@ -2185,6 +2291,9 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
         for t, sp_ in (ov.get("starts") or {}).items():
             items.append(("Goalies", f"{L.team_name(t)}: " + ", ".join(f"{nm.get(g, g)} {v:.0%}" for g, v in sp_.items()),
                           ("starts", t)))
+        for p_, pos_ in (ov.get("positions") or {}).items():
+            items.append(("Position", f"{nm.get(p_, p_)} plays {LONG_POS.get(pos_, pos_)} "
+                                      f"(usually {LONG_POS.get(natural.get(p_, ''), natural.get(p_, ''))})", ("positions", p_)))
         for p_, f in (ov.get("games") or {}).items():
             items.append(("Games", f"{nm.get(p_, p_)} plays {f:.0%} of remaining games", ("games", p_)))
         for p_, f in (ov.get("rating") or {}).items():

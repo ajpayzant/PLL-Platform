@@ -225,10 +225,14 @@ def _offseason_shift(model: M.PLLModel, teams: list, lineups: dict, par: dict) -
     return {t: OFFSEASON_DAMP * (v - avg) for t, v in raw.items()}
 
 
-def _roster_table(model: M.PLLModel, moves: dict | None) -> pd.DataFrame:
+def _roster_table(model: M.PLLModel, moves: dict | None, positions: dict | None = None) -> pd.DataFrame:
     tbl = L.player_table(model).drop_duplicates("player_id").copy()
     for p, to in (moves or {}).items():
         tbl.loc[tbl.player_id == p, "current_team"] = to or "—"
+    for p, pos in (positions or {}).items():       # position changes (never goalie <-> skater)
+        cur = tbl.loc[tbl.player_id == p, "pos"]
+        if len(cur) and (cur.iloc[0] == "G") == (pos == "G"):
+            tbl.loc[tbl.player_id == p, "pos"] = pos
     return tbl
 
 
@@ -245,6 +249,7 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
       games:  {player_id: share of his team's remaining games he plays, 0-1}
       rating: {player_id: multiplier on his projection}
       starts: {team: {goalie_id: share of remaining starts}} (default: the dressed goalie starts every game)
+      positions: {player_id: position} he plays this season (a midfielder at attack, an LSM at close D)
     lineups / levers: older arguments, same as depth / team margin."""
     ov = dict(overrides or {})
     team_ov = {t: dict(v) for t, v in (ov.get("team") or {}).items()}
@@ -253,11 +258,12 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
     moves = ov.get("moves") or {}
     games_f = {p: float(np.clip(v, 0, 1)) for p, v in (ov.get("games") or {}).items()}
     rating = {p: float(v) for p, v in (ov.get("rating") or {}).items() if v != 1}
+    pos_ov = {p: str(v) for p, v in (ov.get("positions") or {}).items() if v}
     as_of = as_of or str(dt.date.today())
     yr, mode, played, rem = season_schedule(as_of)
     conf = conferences(yr)
     teams = sorted(set(rem.home_team_id) | set(rem.away_team_id) | set(played.home_team_id) | set(played.away_team_id))
-    tbl = _roster_table(model, moves)
+    tbl = _roster_table(model, moves, pos_ov)
     off = mode.startswith("full")
     lu = default_lineups(model, as_of, moves)
     lu.update({t: list(v) for t, v in (ov.get("depth") or {}).items() if t in lu})
@@ -287,7 +293,7 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
 
     def _proj1(h, a, d, hp, ap, hg, ag):
         gp = model.project(h, a, d, home_players=hp, away_players=ap, home_goalie=hg, away_goalie=ag, sims=False,
-                           player_adj=rating)
+                           player_adj=rating, positions=pos_ov)
         return gp.home_scores, gp.away_scores, [(p.player_id, p.team_id, p.pos, dict(p.mean)) for p in gp.players]
 
     def _proj(h, a, d, hp, ap):
