@@ -85,6 +85,8 @@ def _install(remote: dict, before_swap=None) -> None:
     finally:
         sys.path.pop(0)
     from pll import db as bootstrap_db
+    DATA.mkdir(parents=True, exist_ok=True)       # fresh checkout (Streamlit Cloud): no data/ yet
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=DATA) as tmp:
         bundle = Path(tmp) / "bundle.tar"
         _download("bundle.tar", bundle)

@@ -52,6 +52,12 @@ def _sync() -> bool:
 
 if _sync():
     st.cache_resource.clear()
+if not (M.DATA / "game_manifest_all.parquet").exists():
+    _sync.clear()
+    st.warning("No PLL data yet. The app downloads it from this repo's `data` release, which the "
+               "**Refresh PLL data** workflow publishes; reload in a minute, or build locally with "
+               "`python pipeline/run_all.py`.")
+    st.stop()
 
 
 # ---------------------------------------------------------------- data + model
