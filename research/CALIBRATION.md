@@ -2,7 +2,7 @@
 
 Follows research/SEGMENTS.md. Rule for every change: a mechanism-based reason, size fitted on training data
 only, one change at a time on the full 2020–2026 walk-forward (292 games, ~91k player-stat predictions,
-model/backtest_v2.py), kept only if the paired bootstrap by game (model/compare.py) shows a gain and no
+research/backtest.py), kept only if the paired bootstrap by game (research/compare.py) shows a gain and no
 target group gets worse. Groups without a clear problem were left alone.
 
 ## Changes kept
@@ -48,4 +48,4 @@ debut-inflated rosters offsetting the top-down total). Total distribution still 
 - Win probability is capped by league parity (2024–25 Brier ~.259).
 
 Switches (env, default on): PLL_AGE, PLL_PLAYOFF, PLL_MOM, PLL_FOPOOL. Segment logs:
-results/segments2_final_cal.log, results/seg2_final_cal_*.csv. Backtest summary: model/backtests/v2_final_cal_summary.csv.
+results/segments2_final_cal.log, results/seg2_final_cal_*.csv (regenerate with SEG_TAG=final_cal). Backtest summary: research/results/backtest_final_summary.csv.

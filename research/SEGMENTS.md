@@ -4,7 +4,7 @@ Walk-forward 2020–2026 (292 games, 91.5k player-stat predictions; each game pr
 before it). Part 1 = `research/segments.py` (position, prior tier, career games, PLL path, star career
 stages; log `results/segments.log`). Part 2 = `research/segments2.py` (team, opponent, team-level games,
 home/away, playoffs, season, week, career points, team changes, form, game script, projection-size
-calibration, line calibration, persistent player misses; log `results/segments2.log`, tables `results/seg2_*.csv`).
+calibration, line calibration, persistent player misses; log `results/segments2.log`, tables `results/seg2_*.csv (regenerate with segments2.py)`).
 Bias = projected − actual (negative = under-projected).
 
 ## Correction after a follow-up check (2026-12-08)

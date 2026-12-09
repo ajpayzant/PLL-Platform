@@ -5,7 +5,5 @@ __pycache__/
 .streamlit/secrets.toml
 data/
 dist/
-model/backtests/*.parquet
-model/backtests/*.log
+research/backtests/
 *.duckdb
-research/results/*.parquet

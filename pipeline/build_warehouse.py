@@ -15,7 +15,6 @@ import hashlib
 import traceback
 import datetime as dt
 from pathlib import Path
-from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
@@ -6558,12 +6557,6 @@ display(artifact_index)
 # ============================================================
 
 DB_PATH = ANALYTICS_DATABASE_DIR / "pll_warehouse.duckdb"
-
-# Close any existing notebook connection named con if it exists.
-try:
-    con.close()
-except Exception:
-    pass
 
 con = duckdb.connect(str(DB_PATH))
 

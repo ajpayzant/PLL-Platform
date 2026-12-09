@@ -1,7 +1,8 @@
 # usage: python research/segment_tracker.py base final_cal   (targeted calibration segments across backtest runs)
 """Targeted segment check across runs: the groups each fix aims at, bias% and MAE."""
-import sys, numpy as np, pandas as pd
-sys.path.insert(0, 'model'); import pll_model as M
+import sys, pandas as pd
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1])); from pll import model as M
 g, T, P = M.load_data()
 bio = pd.read_parquet('data/curated_data/all_requested_seasons/player_bios.parquet')[['player_id', 'dob']]
 bio['player_id'] = bio.player_id.astype(str)
@@ -12,7 +13,7 @@ P['age'] = (P.date - pd.to_datetime(P.dob)).dt.days / 365.25
 K = P[['game_id', 'player_id', 'cg', 'cpg', 'age', 'ct']]
 rows = []
 for tag in sys.argv[1:]:
-    B = pd.read_parquet(f'model/backtests/v2_{tag}_players.parquet').merge(K, on=['game_id', 'player_id'])
+    B = pd.read_parquet(str(Path(__file__).resolve().parent / 'backtests' / f'v2_{tag}_players.parquet')).merge(K, on=['game_id', 'player_id'])
     am = B.pos.isin(['A', 'M'])
     segs = {
         'debut A/M points': (B.stat == 'points') & am & (B.cg == 0),

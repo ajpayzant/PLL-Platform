@@ -27,10 +27,10 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import data as D  # noqa: E402
-from segments import summ, COLS, KM  # noqa: E402
+from segments import summ, COLS  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-BT = ROOT / "model" / "backtests"
+BT = ROOT / "research" / "backtests"
 OUT = ROOT / "research" / "results"
 SHOW = ["n", "actual", "proj", "bias", "bias_pct", "mae", "skill", "line_brier", "pred_hit", "act_hit"]
 

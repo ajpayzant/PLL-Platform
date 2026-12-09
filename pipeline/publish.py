@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
-import io
 import json
 import os
 import subprocess
@@ -102,7 +101,6 @@ def _table_summary() -> dict:
     if sched.exists():
         df = pd.read_parquet(sched)
         date_col = next((c for c in ("game_date_guess", "game_date_utc", "game_date", "start_time_utc") if c in df.columns), None)
-        status_col = next((c for c in ("game_status", "status", "event_status") if c in df.columns), None)
         out["_seasons"] = sorted(int(s) for s in df["season"].dropna().unique()) if "season" in df.columns else []
         if date_col:
             d = pd.to_datetime(df[date_col], errors="coerce", utc=True)

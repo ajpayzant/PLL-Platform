@@ -2,8 +2,8 @@
 
 All tests are walk-forward: each weekend is projected from a model fitted only on earlier games, with the
 players who actually dressed. Test window 2023–2026 (189 games, ~13,000 player-games) unless noted.
-Scripts are in `research/`; the production model is `model/pll_model.py`, its backtest `model/backtest_v2.py`,
-its invariant checks `model/check_v2.py`.
+Scripts are in `research/`; the production model is `pll/model.py`, its backtest `research/backtest.py`,
+its invariant checks `tests/check_model.py`.
 
 ## 1. How predictable is a PLL game?
 - True team-quality spread is ~1–1.5 goals per game; game-to-game noise is ~4.7 goals (margin sd).
@@ -11,7 +11,7 @@ its invariant checks `model/check_v2.py`.
   2024 and 2025 were near zero (parity years).
 - A perfect-knowledge model would pick ~60–64% of winners (Brier ~.22–.235). Realistic target: 55–60%.
 
-## 2. Game models tried (research/game_models.py, game_v2*.py, totals.py, screen.py)
+## 2. Game models tried (bake-off scripts retired in the repo cleanup; see git history)
 | Approach | Result |
 |---|---|
 | League average + home edge | Brier .250, the bar |
@@ -28,7 +28,7 @@ Totals: almost no signal exists. Rolling league level (last 120 games) + team of
 MAE 4.16 vs 4.17 for a constant; blending in the dressed rosters' summed scoring (bias-corrected) lowers it
 to 4.09 and was better in 3 of 4 seasons. Pace (shots per game) did not help.
 
-## 3. Player models tried (research/player_models.py, player_v2.py)
+## 3. Player models tried (bake-off scripts retired; see git history)
 Methods: season average, raw EWM (hl 4/8/16), empirical-Bayes shrinkage, top-down share x team total,
 ridge, gradient boosting (Poisson loss), blends.
 - **Empirical Bayes wins**: player EWM (hl 10, all teams and seasons) shrunk to his position mean with a
@@ -39,13 +39,13 @@ ridge, gradient boosting (Poisson loss), blends.
 - Distribution: negative binomial with size fitted per stat x position by maximum likelihood; calibrated
   within ~1 percentage point at every line for goals, assists, points, shots, SOG, GB.
 
-Specialists (research/specialists*.py)
+Specialists
 - Saves: E[opponent SOG] x shrunk save% blended 50/50 with EB saves; dispersion fitted on STARTERS only
   (fitting on all goalies made the distribution far too wide: main-line Brier .265 -> .245).
 - FO wins: E[draws] x log5(own FO%, opponent specialist FO%); per-game win rate varies (beta-binomial).
   Corr with actual .64 vs .50 for a plain average.
 
-## 4. Final model vs baselines (model/backtest_v2.py, 2023–26, 189 games)
+## 4. Final model vs baselines (research/backtest.py, 2023–26, 189 games)
 | Game | v2 model | Baseline |
 |---|---|---|
 | Win Brier | **.2427** | .2500 (coin flip) |

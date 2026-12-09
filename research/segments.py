@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import data as D  # noqa: E402
 
 KM = 30
-BT = Path(__file__).resolve().parents[1] / "model" / "backtests"
+BT = Path(__file__).resolve().parent / "backtests"
 
 
 def load():

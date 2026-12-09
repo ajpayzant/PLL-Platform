@@ -35,7 +35,6 @@ import argparse
 import datetime as dt
 import os
 import re
-import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
