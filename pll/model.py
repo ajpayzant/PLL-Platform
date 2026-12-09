@@ -522,7 +522,8 @@ class PLLModel:
                 adjust: Optional[Dict[str, Dict[str, float]]] = None, sims: bool = True,
                 positions: Optional[Dict[str, str]] = None, playoff: bool = False,
                 player_adj: Optional[Dict[str, float]] = None,
-                player_set: Optional[Dict[str, Dict[str, float]]] = None) -> GameProjection:
+                ratings: Optional[Dict[str, Dict[str, float]]] = None,
+                team_ratings: Optional[Dict[str, Dict[str, float]]] = None) -> GameProjection:
         """home_players / away_players: player_ids dressing (default: everyone who played for the team in
         its last game). adjust: {team_id: {"off": mult, "def": mult}} manual levers on scores.
         positions: {player_id: pos} for players with no PLL games (gameday / current roster position);
@@ -530,13 +531,17 @@ class PLLModel:
         player_adj: {player_id: mult} user tweaks to a player's projection (e.g. 0.8 for limited minutes).
         Applied before the roster is reconciled to the team score, so the team total stays the model's
         (use `adjust` to move it) and teammates absorb the share.
-        player_set: {player_id: {stat: value per game}} user targets in real units (goals, assists, shots,
-        shots_on_goal, ground_balls, caused_turnovers, turnovers, saves, fo_pct). Goals and assists are shared:
-        the team keeps its projected score and the players without a target absorb the difference.
-        adjust[team]["score"] sets the team's projected goals directly."""
+        ratings: {player_id: {rating: value}} user inputs that REPLACE the model's own inputs, so the matchup,
+        context and team-score steps still run on top: per-game base rates vs an average opponent (goals,
+        assists, shots, ground_balls, caused_turnovers), "fo_pct" (faceoff win rate before the matchup) and
+        "sv_pct" (goalie save rate).
+        team_ratings: {team_id: {"attack": goals, "defence": goals}}: the goals the team scores / allows per game
+        against an average team at a neutral site (see team_ratings()). A change moves tonight's scores by the
+        difference from the model's rating: attack this team's, defence the opponent's."""
         if not self.fitted:
             raise RuntimeError("call fit() first")
         self._positions = positions or {}
+        self._ratings = ratings or {}
         date = date or str(self.as_of.date())
         self._proj_date = pd.Timestamp(date)
         season = pd.Timestamp(date).year
@@ -557,11 +562,8 @@ class PLLModel:
         bu_h = self._raw_goalpts
         pa = self._player_means(ap, away, home, None, away_goalie)
         bu_a = self._raw_goalpts
-        locks: Dict[str, set] = {}
         for p_ in ph + pa:
             _apply_player_adj(p_, (player_adj or {}).get(p_.player_id))
-            if (player_set or {}).get(p_.player_id):
-                locks[p_.player_id] = _apply_player_set(p_, player_set[p_.player_id])
         top_total = total
         bu_h, bu_a = bu_h * self._bu_scale, bu_a * self._bu_scale
         if bu_h > 0 and bu_a > 0:
@@ -575,40 +577,49 @@ class PLLModel:
         mu_h, mu_a = (total + margin) / 2, (total - margin) / 2
         mu_h *= ah.get("off", 1.0) * aa.get("def", 1.0)
         mu_a *= aa.get("off", 1.0) * ah.get("def", 1.0)
-        # goalie save-rate override: the opponent scores what the new rate allows
+        # team ratings (attack / defence, goals vs an average team): move the scores by the change
+        for tid_, own_home in ((home, True), (away, False)):
+            tr_ = (team_ratings or {}).get(tid_) or {}
+            if tr_.get("attack") or tr_.get("defence"):
+                b_ = self.team_ratings(tid_)
+                d_att = float(tr_["attack"]) - b_["attack"] if tr_.get("attack") else 0.0
+                d_def = float(tr_["defence"]) - b_["defence"] if tr_.get("defence") else 0.0
+                if own_home:
+                    mu_h, mu_a = mu_h + d_att, mu_a + d_def
+                else:
+                    mu_a, mu_h = mu_a + d_att, mu_h + d_def
+        # goalie save-rate override / rating: the opponent scores what the new rate allows
         for tid, plist, opp_home in ((home, ph, False), (away, pa, True)):
             sv = adjust.get(tid, {}).get("sv")
+            g_ = [p_ for p_ in plist if p_.pos == "G"]
+            base_sv = self._goalie_sv_model(g_[0].player_id) if g_ else float(self._lg_sv)
+            if not sv and g_ and self._ratings.get(g_[0].player_id, {}).get("sv_pct"):
+                sv = self._goalie_sv(g_[0].player_id)
             if sv:
-                f_ = (1 - sv) / max(1 - self._starter_sv(plist), 0.05)
+                f_ = (1 - sv) / max(1 - base_sv, 0.05)
                 if opp_home:
                     mu_h *= f_
                 else:
                     mu_a *= f_
-        # team score targets (goals) replace everything above for that team
-        if ah.get("score"):
-            mu_h = float(ah["score"])
-        if aa.get("score"):
-            mu_a = float(aa["score"])
         mu_h, mu_a = max(mu_h, 1.0), max(mu_a, 1.0)
-        # a player's goal target above what the team scores lifts the team score with it
-        mu_h = self._reconcile(ph, mu_h, locks)
-        mu_a = self._reconcile(pa, mu_a, locks)
         margin, total = mu_h - mu_a, mu_h + mu_a
         p_home = float(norm.cdf(margin / self._margin_sigma))
         gp = GameProjection(home, away, date, mu_h, mu_a, p_home, total, margin,
                             detail=dict(shot_share_home=hs["ss"], shot_share_away=as_["ss"], z=z,
                                         sigma=self._margin_sigma, total_level=self._total_level,
                                         top_down_total=top_total, bottom_up_home=bu_h, bottom_up_away=bu_a))
+        self._reconcile(ph, mu_h)
+        self._reconcile(pa, mu_a)
         for tid, plist in ((home, ph), (away, pa)):
             a_ = adjust.get(tid, {})
             if a_.get("fo"):                               # team faceoff-win override for its specialist
                 for p_ in plist:
-                    if "p" in p_.extra and not p_.extra.get("fo_set"):
+                    if "p" in p_.extra:
                         p_.extra["p"] = float(np.clip(a_["fo"], 0.2, 0.8))
             if a_.get("sv"):
                 base_sv = self._starter_sv(plist)
                 for p_ in plist:
-                    if p_.pos == "G" and "saves" in p_.mean and "saves" not in locks.get(p_.player_id, ()):
+                    if p_.pos == "G" and "saves" in p_.mean:
                         p_.mean["saves"] *= a_["sv"] / max(base_sv, 0.3)
         for p_ in ph + pa:
             if "p" in p_.extra:
@@ -653,6 +664,8 @@ class PLLModel:
             if pos == "G" and pid != goalie:
                 continue
             means = {}
+            ur = self._ratings.get(pid, {})
+            model_base: Dict[str, float] = {}
             for s in STATS:
                 if (s == "saves") != (pos == "G"):
                     if s != "ground_balls" or pos == "G":
@@ -667,12 +680,22 @@ class PLLModel:
                 else:
                     e = r[f"{s}_e"] if pd.notna(r[f"{s}_e"]) else prior
                     base = (n * e + k * prior) / (n + k)
+                model_base[s] = base
+                user = ur.get(s)
+                if user is not None:                      # user rating replaces his base rate
+                    base = max(float(user), 0.0)
+                else:                                     # companions follow the rating they belong to
+                    lead = {"shots_on_goal": "shots", "two_point_goals": "goals"}.get(s)
+                    if lead in ur and model_base.get(lead, 0) > 0:
+                        base *= max(float(ur[lead]), 0.0) / model_base[lead]
                 oa = self._oa_post[s].get((oid, pos), 1.0)
                 c = ctxp[s]
                 f = c["f"].get(tid, c["lg"])
                 tp = f + c["a"].get(oid, c["lg"]) - c["lg"]
                 ctx = float(np.clip(tp / f if f > 0 else 1.0, 0.7, 1.4))
                 means[s] = base * oa ** self._beta[s] * ctx ** self._gamma[s]
+                if user is not None:
+                    continue
                 if s in self._mom and r is not None and pd.notna(r.get(f"{s}_e3")) and pd.notna(r[f"{s}_e"]):
                     means[s] *= float(((r[f"{s}_e3"] + .5) / (r[f"{s}_e"] + .5)) ** self._mom[s])
                 if s in self._age_old and pid in self._dob.index:
@@ -694,40 +717,23 @@ class PLLModel:
         return out
 
     @staticmethod
-    def _reconcile(out: List[PlayerLine], team_scores: float, locks: Optional[Dict[str, set]] = None) -> float:
+    def _reconcile(out: List[PlayerLine], team_scores: float):
         """Scale the roster so its expected goal-points (1pt + 2 x 2pt = goals + 2pt goals) equal the team's
-        projected scores; assists move with goals, shots and SOG with the square root. Stats in `locks`
-        (user targets) hold; the other players absorb the rest of the team's goals and assists. Returns the
-        team score (raised only when the targeted goals alone exceed it)."""
-        lk = locks or {}
+        projected scores; assists move with goals, shots and SOG with the square root."""
         sk = [p for p in out if "goals" in p.mean]
-
-        def gpts(p):
-            return p.mean["goals"] + p.mean.get("two_point_goals", 0)
-        gp_sum = sum(gpts(p) for p in sk)
+        gp_sum = sum(p.mean["goals"] + p.mean.get("two_point_goals", 0) for p in sk)
         if gp_sum <= 0:
-            return team_scores
+            return
         kf = team_scores / gp_sum
-        team_ast = kf * sum(p.mean.get("assists", 0) for p in sk)
-        g_lock = [p for p in sk if "goals" in lk.get(p.player_id, ())]
-        a_lock = [p for p in sk if "assists" in lk.get(p.player_id, ())]
-        fixed_g = sum(gpts(p) for p in g_lock)
-        free_g = gp_sum - fixed_g
-        kg = max(team_scores - fixed_g, 0.0) / free_g if free_g > 0 else 1.0
-        fixed_a = sum(p.mean.get("assists", 0) for p in a_lock)
-        free_a = sum(p.mean.get("assists", 0) for p in sk) - fixed_a
-        ka = max(team_ast - fixed_a, 0.0) / free_a if free_a > 0 else 1.0
         for p in sk:
-            L_ = lk.get(p.player_id, ())
-            f_ = 1.0 if "goals" in L_ else kg
-            p.mean["goals"] *= f_
+            p.mean["goals"] *= kf
             if "two_point_goals" in p.mean:
-                p.mean["two_point_goals"] = min(p.mean["two_point_goals"] * f_, 0.6 * p.mean["goals"])
-            if "assists" in p.mean and "assists" not in L_:
-                p.mean["assists"] *= ka
+                p.mean["two_point_goals"] = min(p.mean["two_point_goals"] * kf, 0.6 * p.mean["goals"])
+            if "assists" in p.mean:
+                p.mean["assists"] *= kf
             for s_ in ("shots", "shots_on_goal"):
-                if s_ in p.mean and s_ not in L_:
-                    p.mean[s_] *= f_ ** 0.5
+                if s_ in p.mean:
+                    p.mean[s_] *= kf ** 0.5
             # PLL points = 1pt goals + 2 x 2pt goals + assists = goals + 2pt goals + assists
             p.mean["points"] = p.mean["goals"] + p.mean.get("two_point_goals", 0) + p.mean.get("assists", 0)
             # coherence: SOG <= shots, goals <= SOG (stats are shrunk separately so tiny samples can cross)
@@ -735,9 +741,57 @@ class PLLModel:
                 p.mean["shots_on_goal"] = min(p.mean["shots_on_goal"], p.mean["shots"])
                 p.mean["shots"] = max(p.mean["shots"], p.mean["goals"])
                 p.mean["shots_on_goal"] = max(p.mean["shots_on_goal"], min(p.mean["goals"], p.mean["shots"]))
-        return max(team_scores, fixed_g)
+
+    def player_ratings(self, pid: str, pos: str) -> Dict[str, float]:
+        """The model's own inputs for a player (before any user rating): per-game base rates vs an average
+        opponent, and his faceoff / save rate. What the Lineups and Teams pages show and let users change."""
+        st = self._pstate
+        r = st.loc[pid] if pid in st.index else None
+        n = float(r.n) if r is not None else 0.0
+        out: Dict[str, float] = {"games": n}
+        for s in ("goals", "assists", "shots", "ground_balls", "caused_turnovers"):
+            prior = self._prior[s].get(pos)
+            if prior is None:
+                continue
+            k = self._k[s].get(pos, 4.0)
+            if r is None:
+                out[s] = float(self._debut[s].get(pos, prior))
+            else:
+                e = r[f"{s}_e"] if pd.notna(r[f"{s}_e"]) else prior
+                out[s] = float((n * e + k * prior) / (n + k))
+        fs = self._fo_state
+        if pid in fs.index:
+            f_ = fs.loc[pid]
+            m_ = min(f_.n, 40)
+            out["fo_pct"] = float((f_.w * m_ + 0.5 * FO_PRIOR_DRAWS) / (f_.f * m_ + FO_PRIOR_DRAWS))
+        elif pos == "FO":
+            out["fo_pct"] = 0.5
+        if pos == "G":
+            out["sv_pct"] = self._goalie_sv_model(pid)
+        return out
+
+    def team_ratings(self, tid: str) -> Dict[str, float]:
+        """What the game model believes about a team, in goals: attack = goals it scores per game against an
+        average team at a neutral site, defence = goals it allows (lower is better). Built from the same pieces
+        as a game projection: shot share sets the margin, recent scoring and goals allowed set the total."""
+        st = self._team_post(tid, 0)
+        avg_off, avg_def = float(self._tot_mu["off"]) / 2, float(self._tot_mu["dfn"]) / 2
+        z = ((float(st.get("ss", 0.5)) - 0.5) - self._ss_mu) / self._ss_sd
+        margin = self._b_ss * z
+        eo = st.get("e_scores")
+        ed = st.get("e_opp_scores")
+        x = pd.DataFrame([[(eo if pd.notna(eo) else avg_off) + avg_off, (ed if pd.notna(ed) else avg_def) + avg_def]],
+                         columns=["off", "dfn"])
+        total = self._total_level + float(self._tot_model.predict((x - self._tot_mu) / self._tot_sd)[0])
+        return {"attack": (total + margin) / 2, "defence": (total - margin) / 2}
 
     def _goalie_sv(self, pid) -> float:
+        u = getattr(self, "_ratings", {}).get(pid, {}).get("sv_pct")
+        if u:
+            return float(np.clip(u, 0.3, 0.8))
+        return self._goalie_sv_model(pid)
+
+    def _goalie_sv_model(self, pid) -> float:
         gs = self._gk_state
         if pid in gs.index:
             r = gs.loc[pid]
@@ -750,13 +804,9 @@ class PLLModel:
         return self._goalie_sv(g[0].player_id) if g else float(self._lg_sv)
 
     def _goalie_saves(self, pid, tid, oid, eb_mean):
-        gs = self._gk_state
-        if pid in gs.index:
-            r = gs.loc[pid]
-            n = min(r.n, 40)
-            svp = (r.sv * n + self._lg_sv * SAVE_PRIOR_SHOTS) / (r.sf * n + SAVE_PRIOR_SHOTS)
-        else:
-            svp = self._lg_sv
+        svp = self._goalie_sv(pid)
+        if eb_mean is not None:                       # his own saves history follows a save-rate rating
+            eb_mean *= svp / max(self._goalie_sv_model(pid), 0.3)
         e_sog = self._sog_for.get(oid, self._lg_sog) + self._sog_allowed.get(tid, self._lg_sog) - self._lg_sog
         struct = e_sog * svp
         return 0.5 * struct + 0.5 * (eb_mean if eb_mean is not None else struct)
@@ -772,6 +822,9 @@ class PLLModel:
         fs = self._fo_state
 
         def pct(i):
+            u = getattr(self, "_ratings", {}).get(i, {}).get("fo_pct")
+            if u:
+                return float(np.clip(u, 0.25, 0.8))
             if i not in fs.index:
                 return 0.5
             r = fs.loc[i]
@@ -879,33 +932,6 @@ def _apply_player_adj(p: PlayerLine, f) -> None:
             p.mean[s_] *= m
     if "fo" in f and "p" in p.extra:
         p.extra["fo_mult"] = float(f["fo"])
-
-
-SET_STATS = ("goals", "assists", "shots", "shots_on_goal", "ground_balls", "caused_turnovers", "turnovers", "saves")
-
-
-def _apply_player_set(p: PlayerLine, t: dict) -> set:
-    """User targets in real units per game. Returns the stats now held fixed through the team reconcile."""
-    held = set()
-    for s_, v in (t or {}).items():
-        if v is None or (isinstance(v, float) and np.isnan(v)):
-            continue
-        v = max(float(v), 0.0)
-        if s_ == "fo_pct" and "p" in p.extra:
-            p.extra["p"] = float(np.clip(v, 0.2, 0.8))
-            p.extra["fo_set"] = 1.0
-        elif s_ in SET_STATS and s_ in p.mean:
-            if s_ == "goals":
-                q = p.mean.get("two_point_goals", 0.0) / max(p.mean["goals"], 1e-6)
-                if "two_point_goals" in p.mean:
-                    p.mean["two_point_goals"] = min(q, 0.6) * v
-            p.mean[s_] = v
-            held.add(s_)
-    if "goals" in held or "assists" in held:
-        p.mean["points"] = p.mean["goals"] + p.mean.get("two_point_goals", 0) + p.mean.get("assists", 0)
-    return held
-
-
 def _dobs(path: Path = DATA) -> pd.Series:
     try:
         b = pd.read_parquet(path / "player_bios.parquet")

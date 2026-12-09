@@ -63,12 +63,14 @@ turnovers and 2-point goals, which are within 0.006 of it.
 - **Slate**: every game on a date (game cards, all players, goalies and faceoffs; a Faceoffs view
   with win %, projected FOW and balanced lines).
 - **Game**: one game in depth; alternate lines; projected vs actual once final; **BOSS export**;
-  an Edit lineup tab with the same roster and numbers editor as Lineups.
+  an Edit lineup tab with the same roster and ratings editor as Lineups.
 - **Props**: one stat across the slate with balanced line, true over / under odds and every oX.5 line.
-- **Lineups**: one team at a time: who is active and at which position, the starting goalie, and real
-  per-game numbers (goals, assists, shots, GB, CT for players; goals scored, faceoff win %, save % for
-  the team), shown beside the model's numbers and each player's last 10 games. Goals and assists are
-  shared, so teammates you don't set absorb the difference. A saved lineup drives every page and the BOSS file. Default lineup = the PLL gameday roster when published,
+- **Lineups**: one team at a time. Roster (who is active, where each plays, starting goalie), Player
+  ratings and Team ratings. Ratings are the model's inputs, not its outputs: a player's per-game level vs an
+  average opponent (attack & midfield: goals, assists, shots; SSDM / poles: GB, CT, goals; faceoff: win %
+  before the matchup, GB; goalie: save %), and a team's attack / defence in goals vs an average team. Each is
+  shown beside the model's value and the player's last 10 games; the projection still applies the opponent,
+  context and team score on top. A saved lineup drives every page and the BOSS file. Default lineup = the PLL gameday roster when published,
   otherwise the team's last game minus players listed Out / IR or no longer on the team (the official
   current roster decides who is on a team; anyone else is a free agent).
 - **Trends**: hot & cold, streaks (only runs that are rare at the player's usual rate, at lines from

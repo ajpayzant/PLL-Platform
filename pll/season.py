@@ -249,7 +249,9 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
       games:  {player_id: share of his team's remaining games he plays, 0-1}
       rating: {player_id: multiplier on his projection}
       starts: {team: {goalie_id: share of remaining starts}} (default: the dressed goalie starts every game)
-      per_game: {player_id: {stat: per-game average}} user targets (goals, assists, shots, ground_balls...)
+      ratings: {player_id: {rating: value}} the model's player inputs (per-game rates vs an average opponent,
+               fo_pct, sv_pct), replaced for the season; the matchup and context still apply per game
+      team_ratings: {team: {attack, defence}} goals vs an average team
       positions: {player_id: position} he plays this season (a midfielder at attack, an LSM at close D)
     lineups / levers: older arguments, same as depth / team margin."""
     ov = dict(overrides or {})
@@ -259,7 +261,8 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
     moves = ov.get("moves") or {}
     games_f = {p: float(np.clip(v, 0, 1)) for p, v in (ov.get("games") or {}).items()}
     rating = {p: float(v) for p, v in (ov.get("rating") or {}).items() if v != 1}
-    per_game = {p: {k: float(x) for k, x in v.items()} for p, v in (ov.get("per_game") or {}).items() if v}
+    p_ratings = {p: {k: float(x) for k, x in v.items()} for p, v in (ov.get("ratings") or {}).items() if v}
+    t_ratings = {t: {k: float(x) for k, x in v.items()} for t, v in (ov.get("team_ratings") or {}).items() if v}
     pos_ov = {p: str(v) for p, v in (ov.get("positions") or {}).items() if v}
     as_of = as_of or str(dt.date.today())
     yr, mode, played, rem = season_schedule(as_of)
@@ -295,7 +298,7 @@ def season(model: M.PLLModel, as_of: str | None = None, n: int = N_SEASONS, seed
 
     def _proj1(h, a, d, hp, ap, hg, ag):
         gp = model.project(h, a, d, home_players=hp, away_players=ap, home_goalie=hg, away_goalie=ag, sims=False,
-                           player_adj=rating, player_set=per_game, positions=pos_ov)
+                           player_adj=rating, ratings=p_ratings, team_ratings=t_ratings, positions=pos_ov)
         return gp.home_scores, gp.away_scores, [(p.player_id, p.team_id, p.pos, dict(p.mean)) for p in gp.players]
 
     def _proj(h, a, d, hp, ap):

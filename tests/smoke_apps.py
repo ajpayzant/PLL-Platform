@@ -70,6 +70,16 @@ def projections() -> None:
                               ("season", "se_pview", ["League leaders"])):
         for lab in labels:
             check(f"{page} › {lab}", run("projections_app.py", page, day=d, **{key: lab}), need_tables=False)
+    import pll.live as LV
+    s_ = LV.schedule()
+    for d2 in sorted(set(s_[s_.final].date))[-12:]:
+        for r_ in s_[s_.date == d2].itertuples():
+            for side_ in (r_.away_team_id, r_.home_team_id):
+                at = run("projections_app.py", "lineups", day=d2, **{f"game_{d2}": r_.game_id,
+                                                                     f"lu_side_{r_.game_id}": side_})
+                if at.exception or at.error:
+                    check(f"lineups {d2} {r_.game_id} {side_}", at, need_tables=False)
+    print("  ok   lineups: every game and team on the last 12 dates checked")
     # lineup override round trip on a custom matchup; overrides go to a throwaway file
     os.environ["PLL_OVERRIDES_FILE"] = str(Path(tempfile.mkdtemp()) / "pll_lineups.json")
     cm = dict(day=d, **{f"game_{d}": "custom", "c_away": "OUT", "c_home": "WAT"})
@@ -80,10 +90,10 @@ def projections() -> None:
     side = {f"lu_side_custom-{d}": "WAT"}                                 # edit the home team
     at = run("projections_app.py", "lineups", **cm, **side)
     check("lineups (home team)", at, need_tables=False)
-    goals = [n for n in at.number_input if n.label == "Goals scored"][0]
-    target = round(base + 2.0, 1)
-    goals.set_value(target)
-    [b for b in at.button if b.label == "Save team numbers"][0].click()
+    gf = [n for n in at.number_input if n.label == "Attack: goals scored per game"][0]
+    target = round(float(gf.value) + 2.0, 2)
+    gf.set_value(target)
+    [b for b in at.button if b.label == "Save team ratings"][0].click()
     at.run()
     check("lineups after save", at, need_tables=False)
     from pll import store
@@ -93,21 +103,23 @@ def projections() -> None:
     [b for b in at.button if b.label == "Reset to the model" and "WAT" in str(b.key)][0].click()
     at.run()
     back = home_score(run("projections_app.py", "game", **cm))
-    ok = abs(up - target) < 0.6 and abs(back - base) < 0.3 and saved.get("team", {}).get("score") == target \
+    ok = abs(up - base - 2.0) < 0.3 and abs(back - base) < 0.3 \
+        and abs(saved.get("team", {}).get("attack", 0) - target) < 1e-6 \
         and len(saved.get("players", [])) >= 17
-    print(f"  {'ok  ' if ok else 'FAIL'} lineup override: home {base:.1f} -> {up:.1f} with goals scored {target} "
+    print(f"  {'ok  ' if ok else 'FAIL'} team rating: home {base:.1f} -> {up:.1f} with attack +2 ({target}) "
           f"({len(saved.get('players', []))} active) -> {back:.1f} after reset")
     if not ok:
         fails.append("lineup override")
-    # per-player numbers: a goals target holds, teammates absorb it, the team score is unchanged
+    # player ratings: a higher goals rating gives him a bigger share, teammates less, team score ~unchanged
     from pll import live as L
     from pll import model as M
     m = M.PLLModel(n_sims=2000).fit(d)
     h, a = L.default_lineup(m, None, "WAT"), L.default_lineup(m, None, "OUT")
     gp0 = L.project(m, h, a, d)
     star = max((p for p in gp0.players if p.team_id == "WAT" and "points" in p.mean), key=lambda p: p.mean["points"])
-    g_set = round(star.mean["goals"] + 1.0, 2)
-    h.sets = {star.player_id: {"goals": g_set, "ground_balls": 4.0}}
+    r0 = m.player_ratings(star.player_id, star.pos)
+    g_set = round(r0["goals"] + 1.0, 2)
+    h.ratings = {star.player_id: {"goals": g_set, "ground_balls": 4.0}}
     L.save_lineup(None, d, h)
     h2 = L.lineup(m, None, "WAT", d)
     gp1 = L.project(m, h2, a, d)
@@ -118,12 +130,14 @@ def projections() -> None:
                  and "goals" in p.mean)
     mates1 = sum(p.mean["goals"] for p in gp1.players if p.team_id == "WAT" and p.player_id != star.player_id
                  and "goals" in p.mean)
-    ok = h2.sets == {star.player_id: {"goals": g_set, "ground_balls": 4.0}} and abs(s1 - g_set) < 1e-6 \
-        and abs(p1.mean["ground_balls"] - 4.0) < 1e-6 and mates1 < mates0 and abs(gp1.home_scores - gp0.home_scores) < 1e-6
-    print(f"  {'ok  ' if ok else 'FAIL'} player numbers: {star.name} goals {s0:.2f} -> {s1:.2f} (set {g_set}), "
-          f"teammates {mates0:.2f} -> {mates1:.2f}, team score {gp0.home_scores:.2f} -> {gp1.home_scores:.2f}")
+    ok = h2.ratings == {star.player_id: {"goals": g_set, "ground_balls": 4.0}} and s1 > s0 + 0.3 \
+        and p1.mean["ground_balls"] > star.mean["ground_balls"] + 1 and mates1 < mates0 \
+        and abs(gp1.home_scores - gp0.home_scores) < 0.5
+    print(f"  {'ok  ' if ok else 'FAIL'} player rating: {star.name} goals rating {r0['goals']:.2f} -> {g_set} gives "
+          f"{s0:.2f} -> {s1:.2f} tonight, teammates {mates0:.2f} -> {mates1:.2f}, team {gp0.home_scores:.2f} -> "
+          f"{gp1.home_scores:.2f}")
     if not ok:
-        fails.append("player numbers")
+        fails.append("player rating")
     L.clear_lineup(None, d, "WAT")
     # season overrides: save one, the page shows it and moves the team, clear it from the page
     from pll import season as S

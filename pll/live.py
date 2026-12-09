@@ -101,7 +101,7 @@ class Lineup:
     removed: Dict[str, str] = field(default_factory=dict)   # id -> reason, for the UI
     adj: Dict[str, object] = field(default_factory=dict)    # id -> multiplier, or {all, scoring, shots, poss, saves, fo}
     team: Dict[str, float] = field(default_factory=dict)    # team: score (goals), fo, sv; legacy margin, pace
-    sets: Dict[str, Dict[str, float]] = field(default_factory=dict)  # id -> {stat: per-game target}
+    ratings: Dict[str, Dict[str, float]] = field(default_factory=dict)  # id -> {rating: value} (model inputs)
 
 
 def adj_overall(v) -> float:
@@ -177,7 +177,8 @@ def lineup(model: M.PLLModel, game_id: Optional[str], team_id: str, date: str) -
                       adj={k: ({a: float(b) for a, b in v.items()} if isinstance(v, dict) else float(v))
                            for k, v in (o.get("adj") or {}).items()},
                       team={k: float(v) for k, v in (o.get("team") or {}).items()},
-                      sets={k: {a: float(b) for a, b in v.items()} for k, v in (o.get("sets") or {}).items() if v})
+                      ratings={k: {a: float(b) for a, b in v.items()} for k, v in (o.get("ratings") or {}).items()
+                               if v})
     return default_lineup(model, game_id, team_id)
 
 
@@ -189,7 +190,7 @@ def save_lineup(game_id: Optional[str], date: str, lu: Optional[Lineup]) -> None
                                      "positions": lu.positions, "off": lu.off, "def": lu.dfn,
                                      "adj": {k: v for k, v in lu.adj.items() if not adj_is_default(v)},
                                      "team": {k: v for k, v in lu.team.items() if v is not None},
-                                     "sets": {k: v for k, v in lu.sets.items() if v}})
+                                     "ratings": {k: v for k, v in lu.ratings.items() if v}})
 
 
 def clear_lineup(game_id: Optional[str], date: str, team_id: str) -> None:
@@ -219,6 +220,11 @@ def names(model: M.PLLModel) -> Dict[str, str]:
 
 
 # ---------------------------------------------------------------- projection
+def _team_r(lu: Lineup) -> Dict[str, float]:
+    """Team ratings stored on the lineup's team dict (attack, defence: goals vs an average team)."""
+    return {k: float(lu.team[k]) for k in ("attack", "defence") if lu.team.get(k)}
+
+
 def project(model: M.PLLModel, home: Lineup, away: Lineup, date: str, playoff: bool = False,
             n_sims: Optional[int] = None) -> M.GameProjection:
     if n_sims:
@@ -234,4 +240,6 @@ def project(model: M.PLLModel, home: Lineup, away: Lineup, date: str, playoff: b
               away.team_id: {"off": away.off, "def": away.dfn, **away.team}}
     return model.project(home.team_id, away.team_id, date, home.players, away.players, home.goalie, away.goalie,
                          adjust=adjust, positions=pos, playoff=playoff, player_adj={**home.adj, **away.adj},
-                         player_set={**home.sets, **away.sets})
+                         ratings={**home.ratings, **away.ratings},
+                         team_ratings={t: v for t, v in ((home.team_id, _team_r(home)), (away.team_id, _team_r(away)))
+                                       if v})
