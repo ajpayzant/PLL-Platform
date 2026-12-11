@@ -133,8 +133,9 @@ if players_tab.open:
         P_ = pbp.read("player_game_stats_all")
         pb = P_[P_.game_slug == slug]
         pb = pb.merge(pg[["player_id", "par"]], on="player_id", how="left")
-        st.caption("Points added = the PAR components for this one game (shot value, assists, ground balls, "
-                   "turnovers, faceoffs, saves, penalties), before shrinkage. See Player ratings.")
+        st.caption("Points added = what each player's play was worth in this game, in goals: shot value and "
+                   "finishing, assists, ground balls, turnovers, faceoffs, saves, team defence and penalties "
+                   "(before the replacement adjustment). See Player ratings, How it works.")
         for tm in (away, home):
             d = pb[pb.team_id == tm].sort_values("par", ascending=False)
             st.markdown(f"##### {TEAMS.get(tm, tm)}")

@@ -18,7 +18,9 @@ pll/          model.py (projection engine), live.py (schedule, default lineups, 
 analytics/    the Analytics app's pages and query / metric library (analytics/pbp.py: play-by-play + ratings loaders)
 pll/season.py   season simulation: standings, 2025+ playoff format, player season totals
 pll/trends.py   slate trends (context only, never feeds a projection)
-pll/ratings.py  PAR player rating: points added per game above replacement (validated in research/ratings_eval.py)
+pll/ratings.py  PAR: points added per game above replacement. Two versions: performance (Analytics: what a
+                player's games were worth, accounts for game margins at corr 0.93) and predictive (Projections:
+                roster-change / off-season team adjustments; research/ratings_eval.py). Review: research/par_review/
 research/     walk-forward backtest, segment reviews and the write-ups behind the model
 tests/        model invariants, table-scope checks, headless render of every page
 ```
@@ -51,6 +53,8 @@ PLL_DATA_SYNC=0 streamlit run projections_app.py   # keep the local build; don't
   Player stats are drawn inside each game simulation, so they add up to the team's score.
 - **Specialists**: saves from save rate × opponent SOG; faceoff wins from the simulated game's draw
   count × share × log5 against the opponent's active specialist.
+- **Season roster changes**: a player moving teams, sitting or returning shifts team strength by his
+  predictive PAR (`pll/season.player_value`; off-season moves damped by 0.6).
 - No odds are used anywhere.
 
 Accuracy on 2020–2026 games the model had not seen (`research/RESULTS.md`, `research/CALIBRATION.md`):

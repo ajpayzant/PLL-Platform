@@ -4,8 +4,10 @@ Two versions share the event values below:
   performance  (performance=True; the Analytics app) a record of what happened: every component at its
                actual per-game value, actual finishing, no shrinkage. The result of a shot on goal is split
                between shooter and goalie (SHOOTER_SHARE) so each goal counts once, and SAVE_DEF_SHARE of the
-               goalie's part goes to the defence in front of him. Season = that season's
-               games, career = all games. Team sums account for game margins at corr 0.93.
+               goalie's part goes to the defence in front of him; a caused turnover is split between the
+               defender and the player who lost the ball (CT_SHARE). Replacement = 20th percentile of regulars
+               over this and the two previous seasons. Season = that season's games, career = all games.
+               Team sums account for game margins at corr 0.93 (research/par_review/performance.py).
   predictive   (default; the Projections app's roster-change and off-season team adjustments, pll/season.py)
                each component shrunk toward the position mean by how much it repeats, finishing trusted only
                after enough shots (FINISH_K by position). Built to forecast, checked out of sample.
@@ -14,27 +16,27 @@ Everything a player is credited with in the box score is valued in scoreboard po
 season's points per possession V (play-by-play possessions, ~0.25):
 
     shot volume   each shot at its EXPECTED value (league points per shot that season, 2-pt attempts at the
-                  2-pt rate) minus the
-                  possession it uses: a goal ends the possession; after a miss the offence keeps the
-                  ball KEEP_AFTER_MISS of the time
-    finishing     actual minus expected points on his shots, shrunk by shot count (n / (n + FINISH_K)):
-                  finishing barely repeats (split-half r 0.07, year-to-year 0.18)
+                  2-pt rate) minus the possession it uses: a goal ends the possession; after a miss the offence
+                  keeps the ball KEEP_AFTER_MISS of the time
+    finishing     actual minus expected points on his shots (predictive: shrunk by n / (n + FINISH_K) shots,
+                  since finishing barely repeats; performance: actual, shared with the goalie as above)
     assists       ASSIST_SHARE of an assisted goal's value above V (taken back from the team's shooters,
                   so a goal is never counted twice)
     ground balls  GB_SHARE x V, excluding ground balls off his own faceoff wins (those are the faceoff)
-    caused TOs    + (V + TRANSITION);  turnovers  - (V + TRANSITION)
+    caused TOs    + (V + TRANSITION);  turnovers  - (V + TRANSITION)   (performance: split, see above)
     faceoffs      FO_W x V per win above losses (a 50% specialist adds 0)
     goalies       points saved against a league-average save rate on the shots on goal he faced
+                  (performance: SHOOTER_SHARE / SAVE_DEF_SHARE split, see above)
     penalties     - the league man-up conversion rate per penalty
 
-Per-game value is then shrunk toward the position mean by games played (empirical Bayes, k estimated per
-position from within- vs between-player variance) and shown above the position's replacement level
-(20th percentile of regulars), so every position is on one scale and a #1 at any position is a real
-claim, not a percentile.
+Predictive only: per-game value is shrunk toward the position mean by games played (empirical Bayes, k per
+position x component). Both versions are shown above the position's replacement level (20th percentile of
+regulars), so every position is on one scale and a #1 at any position is a real claim, not a percentile.
 
 Measured, not chosen: V, KEEP_AFTER_MISS, FO_WIN_GB, TRANSITION, the man-up value, FINISH_K.
-Checked out of sample (research/ratings_eval.py, research/par_review/): FO_W (0.25; 2026-12 review), GB_SHARE and ASSIST_SHARE
-(flat across 0.25-0.75 / 0.3-0.7, defaults kept).
+Checked out of sample (research/ratings_eval.py, research/par_review/): FO_W (0.25; 2026-12 review), GB_SHARE and
+ASSIST_SHARE (flat across 0.25-0.75 / 0.3-0.7, defaults kept). Performance splits (SHOOTER_SHARE, CT_SHARE) checked
+against game margins; SAVE_DEF_SHARE from a goalie / defence / shooter model (research/par_review/README.md).
 """
 from __future__ import annotations
 
