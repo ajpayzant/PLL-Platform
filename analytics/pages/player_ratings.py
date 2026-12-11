@@ -48,7 +48,12 @@ if board_tab.open:
         season = c[0].selectbox("Season", seasons[::-1], key="par_season")
         pos = c[1].pills("Position", list(POS_NAME), selection_mode="multi", default=list(POS_NAME),
                          format_func=lambda p: POS_NAME[p], key="par_pos")
-        min_g = c[2].number_input("Min games", 1, 20, R.MIN_GAMES_RANKED, key="par_min")
+        # Default: 75% of the games teams have played that season (median team), so early in a season 4 games ->
+        # 3 and a full season 12 -> 9. Keyed by season so each season opens on its own default; still editable.
+        team_gp = games[games.season == season].groupby("team_id").game_id.nunique()
+        auto_min = max(1, int(0.75 * team_gp.median())) if len(team_gp) else R.MIN_GAMES_RANKED
+        min_g = c[2].number_input("Min games", 1, 20, min(auto_min, 20), key=f"par_min_{season}",
+                                  help="Defaults to 75% of the games teams have played this season.")
         sort = c[3].radio("Sort by", ["PAR/g", "PAR total"], horizontal=True, key="par_sort")
         d = pbp.ranked(season_df[season_df.season == season], min_g)
         d = d[d.ranked & d.pos.isin(pos or list(POS_NAME))]
@@ -56,13 +61,20 @@ if board_tab.open:
 
         if len(d):
             # Photo cards rather than st.metric, which truncated names ("Michael S...") at seven columns.
-            top = d.groupby("pos").head(1).set_index("pos")
+            # One position picked: its top 3. Several: the best at each.
+            one = d.pos.nunique() == 1
+            if one:
+                top = d.head(3).assign(label=[f"#{i} {POS_NAME[p_]}" for i, p_ in enumerate(d.head(3).pos, 1)])
+            else:
+                top = d.groupby("pos").head(1).set_index("pos")
+                top = top.reindex([p for p in POS_NAME if p in top.index]).reset_index()
+                top["label"] = "Best " + top.pos.map(POS_NAME)
             people._css()
             cols = st.columns(len(top))
-            for col, (p_, r) in zip(cols, top.reindex([p for p in POS_NAME if p in top.index]).iterrows()):
+            for col, (_, r) in zip(cols, top.iterrows()):
                 col.markdown(
                     f"<div class='stat-card' style='text-align:center;padding:10px 6px'>"
-                    f"<div class='stat-label'>Best {POS_NAME[p_]}</div>"
+                    f"<div class='stat-label'>{r.label}</div>"
                     f"<div style='display:flex;justify-content:center;margin:6px 0'>"
                     f"{people.photo_html(r.player_id, r['name'], True)}</div>"
                     f"<div style='font-weight:700;font-size:.92rem;line-height:1.2'>{r['name']}</div>"
@@ -146,7 +158,7 @@ if career_tab.open:
         c = st.columns([2.6, 1, 1.2])
         pos = c[0].pills("Position", list(POS_NAME), selection_mode="multi", default=list(POS_NAME),
                          format_func=lambda p: POS_NAME[p], key="car_pos")
-        min_g = c[1].number_input("Min games", 1, 100, 20, key="car_min")
+        min_g = c[1].number_input("Min games", 1, 100, 25, key="car_min")
         sort = c[2].radio("Sort by", ["PAR total", "PAR/g"], horizontal=True, key="car_sort")
         d = career[(career.games >= min_g) & career.pos.isin(pos or list(POS_NAME))]
         d = d.sort_values("par_total" if sort == "PAR total" else "par_rep", ascending=False)
