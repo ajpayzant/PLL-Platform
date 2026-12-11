@@ -22,7 +22,7 @@ P.init_page("Player ratings", "Points added per game above a replacement player 
 
 season_df, career, games = pbp.ratings()
 COMP = {c: R.COMPONENTS[c] for c in ["c_shoot", "c_finish", "c_assist", "c_gb", "c_ct", "c_to", "c_fo", "c_goalie",
-                                     "c_pen"]}
+                                     "c_def", "c_pen"]}
 POS_NAME = {"A": "Attack", "M": "Midfield", "FO": "Faceoff", "SSDM": "SSDM", "LSM": "LSM", "D": "Defense", "G": "Goalie"}
 seasons = sorted(season_df.season.unique())
 
@@ -186,14 +186,23 @@ happened, not a forecast. (The Projections app uses its own predictive version f
 | Finishing | actual minus expected points on his shots: all of the credit for putting shots on goal, and {R.SHOOTER_SHARE:.0%} of the result once the shot is on goal (the goalie owns the other {1 - R.SHOOTER_SHARE:.0%}) |
 | Assist | {R.ASSIST_SHARE:.0%} of an assisted goal's value above a possession, taken back from the shooters so a goal is never counted twice |
 | Ground ball | {R.GB_SHARE:.0%} of a possession, excluding ground balls off his own faceoff wins |
-| Caused turnover / turnover | ± (a possession + {R.TRANSITION} for the transition chance) |
+| Caused turnover / turnover | a turnover costs a possession + {R.TRANSITION} for the transition chance. When a defender caused it, the play is split: {R.CT_SHARE:.0%} credit to him, {1 - R.CT_SHARE:.0%} charged to the player who lost the ball (unforced turnovers are charged in full) |
 | Faceoff | {R.FO_W:.0%} of a possession per win above losses (a 50% specialist adds nothing); see below |
-| Goalie | {1 - R.SHOOTER_SHARE:.0%} of the goals he saved vs a league-average save rate on the shots on goal he faced (2-point goals count 2) |
+| Goalie | {(1 - R.SHOOTER_SHARE) * (1 - R.SAVE_DEF_SHARE):.0%} of the goals saved vs a league-average save rate on the shots on goal he faced (2-point goals count 2) |
+| Team defence | the other {(1 - R.SHOOTER_SHARE) * R.SAVE_DEF_SHARE:.1%} of those goals saved, split equally among the game's defenders, LSMs and SSDMs |
 | Penalty | minus the league man-up conversion rate |
 
 **Shooter vs goalie.** Every goal is both the shooter beating the goalie and the goalie being beaten. Giving each
 side full credit counted every goal twice and made goalies look like the most valuable players in the league.
-Splitting the result of a shot on goal evenly accounts for real game scores best, and puts goalie PAR at face value.
+Splitting the result of a shot on goal evenly accounts for real game scores best. A caused turnover is the same kind
+of play (one defender's win is one ball carrier's loss), so it is split the same way.
+
+**Goalie vs defence.** A save rate is partly the goalie and partly the shots his defence lets through. In a model of
+12,983 shots on goal (2021-26) with a term for the goalie, the defence and the shooter, the defence explained more
+of the variation than the goalie did, and when two goalies shared one defence the gap between them elsewhere barely
+carried over. So {R.SAVE_DEF_SHARE:.0%} of a goalie's save credit goes to the poles and SSDMs who played in front of
+him, shared equally because the box score can't say which defender forced a bad shot. That is the cautious end of
+what the data supports: elite goalies stay near the top. Team totals don't change.
 
 **Replacement.** PAR is shown above the 20th percentile of regulars at the position (at least
 {R.MIN_GAMES_RANKED} games) over this season and the two before, so 0 is a freely available player and every
@@ -223,7 +232,7 @@ goalie's four-game hot streak is real performance, but set the minimum games bef
         st.dataframe(pd.DataFrame({
             "Check": ["Team PAR difference vs game margin: correlation", "Goals of margin per point of PAR (1.00 = face value)",
                       "Per position: A / M / FO", "Per position: SSDM / LSM / D / G"],
-            "Result": ["0.93", "0.90", "0.86 / 0.87 / 0.87", "0.66 / 0.72 / 0.66 / 1.03"]}),
+            "Result": ["0.93", "0.90", "0.85 / 0.86 / 0.88", "0.70 / 0.75 / 0.63 / 1.15"]}),
             hide_index=True, width="stretch")
         st.caption("Poles and SSDMs show up on the scoreboard at less than face value per point: their PAR comes from "
                    "ground balls, caused turnovers and penalties, which box scores record unevenly. "

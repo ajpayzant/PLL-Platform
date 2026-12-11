@@ -66,7 +66,7 @@ def _ratings(mtime: float):
     season = R.ratings(pg, ["season"], min_games=1, performance=True)
     career = R.ratings(pg, [], min_games=R.MIN_GAMES_CAREER, performance=True)
     games = R.game_values(pg)[["season", "game_id", "game_date_utc", "player_id", "full_name", "team_id",
-                               "opponent_team_id", "position", "par", "c_finish"] + R.GAME_COMPONENTS].copy()
+                               "opponent_team_id", "position", "par"] + R.PERF_COMPONENTS].copy()
     return season, career, games
 
 

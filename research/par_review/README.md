@@ -99,3 +99,19 @@ League average is not a replacement level: it would put G/FO on a different foot
 and contradicts the fill-in data. FO levels were already steady (swing 0.07). Rebounds: 10% of rebounds after a
 save are picked up by the goalie (67% by the defence), worth 0.03/game on average (max 0.12) at the ordinary GB
 credit; kept.
+
+## December 11: goalie / defence save split and caused-turnover split (`save_split.py`, `save_split2.py`)
+
+Save split: a goalie (career) + defence (team-season) + shooter logistic model of 12,983 shots on goal gives the
+goalie 15% of goalie+defence variation; simulations with known truth show the method reads 0.15 at a true 0 and
+0.73 at a true 1, so the real goalie share is roughly 0-35%. Two goalies behind one defence: the gap between them
+elsewhere carries over at slope 0.10. Shots on goal allowed per possession is the most repeatable team stat
+measured (split-half 0.95). **Adopted SAVE_DEF_SHARE 0.25** (user choice after seeing 0.25 vs 0.50 boards: at 0.50
+Byrne #12, Dobson #23). The moved credit is shared equally among the game's D/LSM/SSDM; team totals unchanged.
+
+Caused turnovers: credited to the defender AND charged in full to the player who lost the ball, so ~52% of
+turnovers were booked twice. The earlier "splitting changes nothing" check compared split variants with each
+other and missed this: the shipped version scored corr 0.894 / slope 0.808, not the 0.93 / 0.90 the page quoted.
+**Adopted CT_SHARE 0.5** (each player's turnovers discounted by the team's caused share that game, since the box
+score doesn't flag which were caused): corr 0.933, slope 0.899; per position A .85 M .86 FO .88 SSDM .70 LSM .75
+D .63 G 1.15.

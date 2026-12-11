@@ -3,7 +3,8 @@
 Two versions share the event values below:
   performance  (performance=True; the Analytics app) a record of what happened: every component at its
                actual per-game value, actual finishing, no shrinkage. The result of a shot on goal is split
-               between shooter and goalie (SHOOTER_SHARE) so each goal counts once. Season = that season's
+               between shooter and goalie (SHOOTER_SHARE) so each goal counts once, and SAVE_DEF_SHARE of the
+               goalie's part goes to the defence in front of him. Season = that season's
                games, career = all games. Team sums account for game margins at corr 0.93.
   predictive   (default; the Projections app's roster-change and off-season team adjustments, pll/season.py)
                each component shrunk toward the position mean by how much it repeats, finishing trusted only
@@ -61,6 +62,17 @@ FINISH_K_POS = {"A": 126, "M": 282}   # split-half finishing reliability by posi
 SHOOTER_SHARE = 0.5            # performance version: a shot on goal's result is split shooter / goalie, so a
 #   goal is not booked twice (once as the shooter's finishing, again as the goalie's goal allowed). 50/50 accounts
 #   for game margins best and puts goalie PAR at face value (research/par_review/performance.py)
+SAVE_DEF_SHARE = 0.25          # performance version: share of the goalie's save credit that goes to the defence in
+#   front of him (split equally among that game's D / LSM / SSDM). A save rate is partly the shots the defence
+#   allows: a goalie / defence / shooter model of 12,983 shots on goal, bias-corrected by simulation, puts the
+#   goalie's own share well under the full credit he had, and a goalie gap barely carries over when two goalies
+#   share one defence (research/par_review/save_split*.py). 0.25 is the cautious end of what the data supports.
+#   Team totals are unchanged, so the check against game margins is unaffected.
+DEF_POS = ("D", "LSM", "SSDM")
+CT_SHARE = 0.5                 # performance version: a caused turnover is one play, credited to the defender AND
+#   charged to the player who lost the ball; counting both in full booked ~52% of turnovers twice (team PAR vs
+#   margin corr 0.894 -> 0.933 when split). Split evenly, like a shot on goal. The box score doesn't say which of a
+#   team's turnovers were caused, so each player's turnovers are discounted by the team's caused share that game.
 POSITIONS = ["A", "M", "FO", "SSDM", "LSM", "D", "G"]
 MIN_GAMES_RANKED = 4           # season boards
 MIN_GAMES_CAREER = 10
@@ -70,7 +82,8 @@ REPLACEMENT_SEASONS = 3        # performance season boards: replacement from thi
 #   game on sampling noise alone (goalies -0.54 in 2022, +0.02 in 2024); three seasons hold it within ~0.05.
 #   The level matches what fill-ins actually produce (research/par_review/replacement_gfo.py).
 COMPONENTS = {"c_shoot": "Shot volume", "c_finish": "Finishing", "c_assist": "Assists", "c_gb": "Ground balls",
-              "c_ct": "Caused TOs", "c_to": "Turnovers", "c_fo": "Faceoffs", "c_goalie": "Saves", "c_pen": "Penalties"}
+              "c_ct": "Caused TOs", "c_to": "Turnovers", "c_fo": "Faceoffs", "c_goalie": "Saves", "c_pen": "Penalties",
+              "c_def": "Team defence"}
 
 
 def _num(s):
@@ -181,13 +194,33 @@ def player_games(P: pd.DataFrame | None = None) -> pd.DataFrame:
 GAME_COMPONENTS = ["c_shoot", "c_assist", "c_gb", "c_ct", "c_to", "c_fo", "c_pen", "c_goalie"]
 
 
+PERF_COMPONENTS = GAME_COMPONENTS + ["c_finish", "c_def"]
+
+
 def game_values(pg: pd.DataFrame) -> pd.DataFrame:
-    """Performance PAR per player-game (before replacement): the game components plus his finishing, with the
-    shot-on-goal result split shooter / goalie as in ratings(performance=True). Adds c_finish; par = their sum."""
+    """Performance PAR per player-game (before replacement). The shot-on-goal result is split shooter / goalie
+    (SHOOTER_SHARE), then SAVE_DEF_SHARE of the goalie's share goes to that game's D / LSM / SSDM equally
+    (c_def). Caused turnovers are split with the player who lost the ball (CT_SHARE). Adds c_finish and c_def;
+    par = the sum of PERF_COMPONENTS."""
     d = pg.copy()
     d["c_finish"] = d.finish_acc + SHOOTER_SHARE * d.finish_conv
-    d["c_goalie"] = d.c_goalie * (1 - SHOOTER_SHARE)
-    d["par"] = d[GAME_COMPONENTS].sum(axis=1) + d.c_finish
+    keys = [d.game_id, d.team_id]
+    # caused turnovers: split between the defender and the player who lost the ball
+    ct = _num(d.caused_turnovers).groupby(keys).sum().rename("ct_opp").reset_index()
+    ct = ct.rename(columns={"team_id": "opponent_team_id"})
+    opp_ct = d[["game_id", "opponent_team_id"]].merge(ct, on=["game_id", "opponent_team_id"], how="left").ct_opp
+    team_to = _num(d.turnovers).groupby(keys).transform("sum")
+    caused_frac = (opp_ct.fillna(0).to_numpy() / team_to.where(team_to > 0, np.nan)).clip(0, 1).fillna(0)
+    d["c_ct"] = d.c_ct * CT_SHARE
+    d["c_to"] = d.c_to * (1 - (1 - CT_SHARE) * caused_frac)
+    g = d.c_goalie * (1 - SHOOTER_SHARE)
+    is_def = d.position.isin(DEF_POS)
+    n_def = is_def.groupby(keys).transform("sum")
+    moved = SAVE_DEF_SHARE * g.where(n_def > 0, 0.0)
+    team_moved = moved.groupby(keys).transform("sum")
+    d["c_goalie"] = g - moved
+    d["c_def"] = np.where(is_def, team_moved / n_def.where(n_def > 0, 1), 0.0)
+    d["par"] = d[PERF_COMPONENTS].sum(axis=1)
     return d
 
 
@@ -247,22 +280,23 @@ def ratings(pg: pd.DataFrame, by: list[str], min_games: int = MIN_GAMES_RANKED,
     worth. Replacement level comes from regulars only (at least MIN_GAMES_RANKED games), so short stints
     don't move it."""
     keys = by + ["player_id"]
-    if not performance:
+    if performance:
+        pg = game_values(pg)
+    else:
         k = shrinkage(pg) if k is None else k
+    comps = PERF_COMPONENTS if performance else GAME_COMPONENTS
     pos = pg.groupby(keys).position.agg(lambda x: x.mode().iat[0])
     agg = pg.groupby(keys).agg(games=("game_id", "nunique"), name=("full_name", "last"), team=("team_id", "last"),
                                shots=("shots_n", "sum"), finish_sum=("finish", "sum"),
                                acc_sum=("finish_acc", "sum"), conv_sum=("finish_conv", "sum"),
-                               **{c: (c, "mean") for c in GAME_COMPONENTS})
+                               **{c: (c, "mean") for c in comps})
     agg["pos"] = pos
     fin_g = agg.finish_sum / agg.games.clip(lower=1)
-    if performance:
-        agg["c_finish"] = (agg.acc_sum + SHOOTER_SHARE * agg.conv_sum) / agg.games.clip(lower=1)
-        agg["c_goalie"] = agg.c_goalie * (1 - SHOOTER_SHARE)
-    else:
+    if not performance:
         fk = agg.pos.map(FINISH_K_POS).fillna(FINISH_K)
         agg["c_finish"] = fin_g * agg.shots / (agg.shots + fk)
-    agg["raw_par"] = agg[GAME_COMPONENTS].sum(axis=1) + agg.c_finish
+    value_cols = PERF_COMPONENTS if performance else GAME_COMPONENTS + ["c_finish"]
+    agg["raw_par"] = agg[value_cols].sum(axis=1)
     out = []
     for p_, d in agg.groupby("pos"):
         d = d.copy()
@@ -274,7 +308,7 @@ def ratings(pg: pd.DataFrame, by: list[str], min_games: int = MIN_GAMES_RANKED,
                 prior = np.average(d[c], weights=d.games)
                 d[c] = (d.games * d[c] + kc * prior) / (d.games + kc)
             d["k"] = float(np.average([k.at[p_, c] for c in GAME_COMPONENTS])) if p_ in k.index else np.nan
-        d["par_g"] = d[GAME_COMPONENTS].sum(axis=1) + d.c_finish
+        d["par_g"] = d[value_cols].sum(axis=1)
         regs = d[d.games >= (max(min_games, MIN_GAMES_RANKED) if performance else min_games)]
         if performance and "season" in by and len(regs) >= 5:
             rs, ds = regs.index.get_level_values("season"), d.index.get_level_values("season")
