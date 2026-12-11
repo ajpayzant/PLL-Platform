@@ -83,3 +83,19 @@ goal is now split 50/50 (shooter keeps all credit for accuracy). Team PAR differ
 FO_W 0.25 also passes this test (FO slope 0.87; at 0.125 it is 1.24, under-credited). Splitting caused turnovers
 with the player who lost the ball changed nothing. Poles/SSDM show up at 0.66-0.72 per point (box scores record
 their work unevenly).
+
+## December 11: goalie / faceoff replacement level and goalie rebounds (`replacement_gfo.py`)
+
+| Option | G level | season-to-season swing | goalies in top 25 (avg 2021-26) |
+|---|---|---|---|
+| this season's 20th pct (was) | -0.23 | 0.21 (sampling noise 0.19) | 4.7 (3-7) |
+| 3-season 20th pct (**adopted**, all positions) | -0.17 | 0.05 | 4.5 (3-6) |
+| 2021-26 pooled 20th pct | -0.20 | 0 | 5.0 |
+| season average (PAR above average) | +0.23 | - | 3.7 |
+
+Benchmarks: fill-ins (players with <4 games for the team, who play when a regular is out) produce G -0.25 (90%:
+-0.44 to -0.06), FO -0.40 (-0.51 to -0.29), at the 11th-16th percentile of regulars, matching the 20th-pct rule.
+League average is not a replacement level: it would put G/FO on a different footing from the other positions
+and contradicts the fill-in data. FO levels were already steady (swing 0.07). Rebounds: 10% of rebounds after a
+save are picked up by the goalie (67% by the defence), worth 0.03/game on average (max 0.12) at the ordinary GB
+credit; kept.

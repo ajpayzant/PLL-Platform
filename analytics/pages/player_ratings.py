@@ -184,7 +184,13 @@ side full credit counted every goal twice and made goalies look like the most va
 Splitting the result of a shot on goal evenly accounts for real game scores best, and puts goalie PAR at face value.
 
 **Replacement.** PAR is shown above the 20th percentile of regulars at the position (at least
-{R.MIN_GAMES_RANKED} games), so 0 is a freely available player and every position shares one scale.
+{R.MIN_GAMES_RANKED} games) over this season and the two before, so 0 is a freely available player and every
+position shares one scale. Three seasons, not one: a single season has only about 12 goalies and 9 faceoff men,
+and its 20th percentile jumped by up to 0.4 a game from one year to the next on chance alone. The level matches
+what teams actually got from fill-ins when a regular was out.
+
+**Goalie ground balls.** A goalie who picks up his own rebound gets the same ground-ball credit as a defender
+would. It averages about 0.03 a game (at most 0.12), and two-thirds of rebounds are won by the defence either way.
 
 **Faceoffs (reviewed December 2026).** A single faceoff win is worth about 0.12 points before the next faceoff,
 but over a whole game a faceoff edge moves the score far less, because the other team gets the ball back soon.

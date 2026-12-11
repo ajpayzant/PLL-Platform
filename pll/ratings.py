@@ -65,6 +65,10 @@ POSITIONS = ["A", "M", "FO", "SSDM", "LSM", "D", "G"]
 MIN_GAMES_RANKED = 4           # season boards
 MIN_GAMES_CAREER = 10
 REPLACEMENT_PCTL = 0.20
+REPLACEMENT_SEASONS = 3        # performance season boards: replacement from this season's and the two previous
+#   seasons' regulars. One season has only ~12 goalies / ~9 faceoff men, so its 20th percentile swung +/-0.2 a
+#   game on sampling noise alone (goalies -0.54 in 2022, +0.02 in 2024); three seasons hold it within ~0.05.
+#   The level matches what fill-ins actually produce (research/par_review/replacement_gfo.py).
 COMPONENTS = {"c_shoot": "Shot volume", "c_finish": "Finishing", "c_assist": "Assists", "c_gb": "Ground balls",
               "c_ct": "Caused TOs", "c_to": "Turnovers", "c_fo": "Faceoffs", "c_goalie": "Saves", "c_pen": "Penalties"}
 
@@ -272,8 +276,14 @@ def ratings(pg: pd.DataFrame, by: list[str], min_games: int = MIN_GAMES_RANKED,
             d["k"] = float(np.average([k.at[p_, c] for c in GAME_COMPONENTS])) if p_ in k.index else np.nan
         d["par_g"] = d[GAME_COMPONENTS].sum(axis=1) + d.c_finish
         regs = d[d.games >= (max(min_games, MIN_GAMES_RANKED) if performance else min_games)]
-        repl = (regs if len(regs) >= 5 else d).par_g.quantile(REPLACEMENT_PCTL)
-        d["replacement"] = repl
+        if performance and "season" in by and len(regs) >= 5:
+            rs, ds = regs.index.get_level_values("season"), d.index.get_level_values("season")
+            lvl = {se: regs.par_g[(rs <= se) & (rs > se - REPLACEMENT_SEASONS)].quantile(REPLACEMENT_PCTL)
+                   for se in ds.unique()}
+            d["replacement"] = ds.map(lvl).to_numpy()
+        else:
+            d["replacement"] = (regs if len(regs) >= 5 else d).par_g.quantile(REPLACEMENT_PCTL)
+        repl = d.replacement
         d["par_rep"] = d.par_g - repl
         d["par_total"] = d.par_rep * d.games
         out.append(d)
