@@ -234,8 +234,7 @@ def render(df: pd.DataFrame, sort_key: str, name_col: str, rows: int,
     cols = M.existing(shown, summary_cols)
     if sort_key not in cols:
         cols.append(sort_key)
-    ui.display_table(shown[cols], height=460,
-                     highlight=sort_key if directed else None)
+    ui.display_table(shown[cols], height=460)
     ui.definition_caption(cols)
 
     with st.expander("All columns", expanded=False):

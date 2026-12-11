@@ -43,7 +43,7 @@ SECTIONS = {
     "League": [("home", "home.py", "Home", ":material/home:"),
                ("league", "league_overview.py", "League overview", ":material/leaderboard:"),
                ("schedule", "schedule.py", "Schedule & results", ":material/calendar_month:"),
-               ("game", "game_centre.py", "Game centre", ":material/scoreboard:"),
+               ("game", "game_centre.py", "Game Center", ":material/scoreboard:"),
                ("leaderboards", "leaderboards.py", "Leaderboards", ":material/emoji_events:")],
     "Teams": [("teams", "team_profiles.py", "Team profiles", ":material/groups:"),
               ("styles", "team_styles.py", "Team styles", ":material/insights:"),

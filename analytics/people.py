@@ -19,23 +19,25 @@ POS_NAME = {"A": "Attack", "M": "Midfield", "FO": "Faceoff", "SSDM": "SSDM", "LS
 
 CSS = """
 <style>
-.pp-card {display:flex; gap:20px; align-items:center; padding:16px 20px; border:1px solid rgba(49,51,63,.12);
-  border-radius:14px; background:var(--secondary-background-color, #f6f6f3); margin:.25rem 0 1rem 0;}
-.pp-photo {width:112px; height:112px; border-radius:50%; overflow:hidden; flex:0 0 112px; background:#dfe3ea;
-  display:flex; align-items:center; justify-content:center; font-weight:700; font-size:2rem; color:#56607a;
-  position:relative;}
-.pp-photo .pp-img {position:absolute; inset:0; background-size:cover; background-position:top center; background-repeat:no-repeat;}
+/* Theme-neutral colours (the analytics theme's translucent greys), so cards work in light and dark mode. */
+.pp-card {display:flex; gap:20px; align-items:center; padding:16px 20px; border:1px solid var(--pll-border);
+  border-radius:14px; background:var(--pll-surface-strong); margin:.25rem 0 1rem 0;}
+.pp-photo {width:112px; height:112px; border-radius:50%; overflow:hidden; flex:0 0 112px;
+  background:rgba(128,128,128,.18); display:flex; align-items:center; justify-content:center; font-weight:700;
+  font-size:2rem; color:var(--pll-muted); position:relative;}
+.pp-photo .pp-img {position:absolute; inset:0; background-size:cover; background-position:top center;
+  background-repeat:no-repeat;}
 .pp-photo.sm {width:64px; height:64px; flex-basis:64px; font-size:1.2rem;}
 .pp-main {flex:1; min-width:0;}
 .pp-name {font-size:1.7rem; font-weight:800; line-height:1.15;}
-.pp-sub {color:#5b6170; margin-top:2px; font-size:.95rem;}
-.pp-bio {color:#5b6170; margin-top:6px; font-size:.85rem;}
+.pp-sub {color:var(--pll-muted); margin-top:2px; font-size:.95rem;}
+.pp-bio {color:var(--pll-muted); margin-top:6px; font-size:.85rem;}
 .pp-tiles {display:flex; gap:10px; flex-wrap:wrap; justify-content:flex-end;}
-.pp-tile {border:1px solid rgba(49,51,63,.12); border-radius:10px; padding:6px 12px; min-width:92px;
-  background:var(--background-color, #fff);}
-.pp-tile .l {font-size:.68rem; letter-spacing:.06em; text-transform:uppercase; color:#6b7280;}
+.pp-tile {border:1px solid var(--pll-border); border-radius:10px; padding:6px 12px; min-width:92px;
+  background:var(--pll-surface);}
+.pp-tile .l {font-size:.68rem; letter-spacing:.06em; text-transform:uppercase; color:var(--pll-muted);}
 .pp-tile .v {font-size:1.25rem; font-weight:700;}
-.pp-tile .s {font-size:.72rem; color:#6b7280;}
+.pp-tile .s {font-size:.72rem; color:var(--pll-muted);}
 .pp-mini {display:flex; gap:12px; align-items:center;}
 .pp-mini .pp-name {font-size:1.1rem;}
 @media (max-width: 800px) {.pp-card {flex-wrap:wrap;} .pp-tiles {justify-content:flex-start;}}
@@ -75,11 +77,12 @@ def photo_html(pid, name: str, small: bool = False) -> str:
     if pid in b.index:
         u = b.at[pid, "profile_url"]
         url = u if isinstance(u, str) and u.startswith("https://") else None
-    # Background image over the initials: a failed load just leaves the initials (an <img> would show a
-    # broken-image icon, and Streamlit strips onerror handlers).
+    # A CSS background image, not <img>: a failed load leaves an empty grey circle instead of a broken-image
+    # icon (Streamlit strips onerror handlers).
     bg = f' style="background-image:url(\'{escape(url)}\')"' if url else ""
-    return (f'<div class="pp-photo{" sm" if small else ""}"><span>{escape(initials(name))}</span>'
-            f'<i class="pp-img"{bg}></i></div>')
+    if url:   # photo only; initials are just the fallback for players without one
+        return f'<div class="pp-photo{" sm" if small else ""}"><i class="pp-img"{bg}></i></div>'
+    return f'<div class="pp-photo{" sm" if small else ""}"><span>{escape(initials(name))}</span></div>'
 
 
 def bio_line(pid) -> str:

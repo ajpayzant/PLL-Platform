@@ -213,7 +213,7 @@ DESTINATIONS = [
      "Head-to-head results, form and the stat edges between two teams."),
     ("Who leads the league?", "leaderboards", "Leaderboards",
      "Every count and rate stat, by season, position and games played."),
-    ("How did a game unfold?", "game", "Game centre",
+    ("How did a game unfold?", "game", "Game Center",
      "Scoring flow, runs, box score and shot map for any game."),
     ("Faceoffs and goaltending?", "specialists", "Goalies & faceoffs",
      "The specialist roles headline production stats hide."),

@@ -1,4 +1,4 @@
-"""Game centre: one game in depth. Score flow and win probability, runs, quarter scores, team box,
+"""Game Center: one game in depth. Score flow and win probability, runs, quarter scores, team box,
 who drove it (points added), and how each side's shots went. Play-by-play from 2021; earlier games get
 the box score only.
 """
@@ -12,7 +12,7 @@ from analytics import page as P
 from analytics import pbp
 from analytics import ui
 
-P.init_page("Game centre", "Any game in depth: how it unfolded, the runs that decided it, and who drove it.",
+P.init_page("Game Center", "Any game in depth: how it unfolded, the runs that decided it, and who drove it.",
             scope=False)
 
 TEAMS = pbp.team_names()
@@ -44,7 +44,8 @@ slug = c[2].selectbox("Game", list(labels), format_func=labels.get, key="gc_game
 G = g[g.slug == slug].iloc[0]
 home, away = G.home_team_id, G.away_team_id
 ui.scoreboard(G.away_team_name, G.away_score, G.home_team_name, G.home_score,
-              meta=f"{G.date:%a %b %d, %Y}" + (f"\n{G.venue}" if isinstance(G.venue, str) else "")
+              meta=f"{G.date:%a %b %d, %Y}" + "".join(f"\n{x}" for x in (G.venue, G.get("location"))
+                                                       if isinstance(x, str) and x)
               if pd.notna(G.date) else "")
 
 tg = pbp.read("team_game_stats_all")

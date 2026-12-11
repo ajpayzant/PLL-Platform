@@ -158,6 +158,6 @@ def player_header(name: str, sub: str, photo_url: str | None = None, tiles: list
            if isinstance(photo_url, str) and photo_url.startswith("https://") else "")
     tl = "".join(f'<div class="tl"><div class="l">{e(a)}</div><div class="v">{e(b)}</div>'
                  f'{f"<div class=s>{e(c)}</div>" if c else ""}</div>' for a, b, c in (tiles or []))
-    st.markdown(f'<div class="phdr"><div class="ph">{e(ini)}{img}</div><div class="who"><div class="kicker">'
+    st.markdown(f'<div class="phdr"><div class="ph">{img or e(ini)}</div><div class="who"><div class="kicker">'
                 f'{e(kicker)}</div><div class="ttl">{e(name)}</div><div class="sub">{e(sub)}</div></div>'
                 f'<div class="tiles">{tl}</div></div>', unsafe_allow_html=True)
