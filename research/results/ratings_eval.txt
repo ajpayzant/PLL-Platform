@@ -1,8 +1,8 @@
 == 1. Predicting games from pre-game roster ratings (walk-forward, 2021-26) ==
                        games   corr  winners
-PAR                    248.0  0.204    0.581
+PAR                    248.0  0.202    0.577
 old-style composite    248.0  0.145    0.544
-PAR, actual finishing  248.0  0.139    0.577
+PAR, actual finishing  248.0  0.137    0.569
 points                 248.0  0.113    0.524
 
 == 2. First-half player value vs second-half scoring margin (team-seasons 2019-26) ==
@@ -18,7 +18,7 @@ FO      0.53
 G       0.25
 LSM     0.65
 M       0.18
-SSDM    0.50
+SSDM    0.51
 
 == Shrinkage k (games of evidence for half signal), position x component ==
       c_shoot  c_assist   c_gb  c_ct  c_to   c_fo  c_pen  c_goalie
@@ -28,4 +28,4 @@ A         9.9       3.2    9.8  72.7   5.3   30.2   47.6     200.0
 D        15.0      30.3    5.5  10.7  39.3    1.1   24.4     200.0
 FO       23.0      31.8  200.0  27.0  14.6    3.5   22.1     200.0
 LSM      19.1      36.6    3.4  20.1  40.3    1.2   13.2     200.0
-SSDM     15.8      24.2    9.2  16.3  70.9    7.8   32.3     200.0
+SSDM     15.4       8.3    9.2  16.3  70.9    7.8   32.3     200.0

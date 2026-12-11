@@ -163,10 +163,35 @@ def _eb_k(df: pd.DataFrame, col: str = "par", season_grain: bool = True) -> floa
     return float(np.clip(within / between, 0.5, 200.0))
 
 
+def _k_split_half(df: pd.DataFrame, col: str, min_games: int = 8) -> float:
+    """k from odd/even split-half reliability of season means (players with min_games+ games):
+    k = games per half x (1 - r) / r."""
+    d = df.sort_values(["player_id", "season", "game_date_utc"])
+    h = d.groupby(["player_id", "season"]).cumcount() % 2
+    n = d.groupby(["player_id", "season"]).size()
+    m = d.assign(h=h).groupby(["player_id", "season", "h"])[col].mean().unstack()
+    m = m[n.reindex(m.index) >= min_games].dropna()
+    if len(m) < 15 or m[0].std() < 1e-9 or m[1].std() < 1e-9:
+        return 200.0
+    r = float(np.corrcoef(m[0], m[1])[0, 1])
+    return float(np.clip((n.reindex(m.index) / 2).mean() * (1 - r) / r, 0.5, 200.0)) if r > 0.02 else 200.0
+
+
+# Cells where k comes from split-half reliability instead of _eb_k. SSDM offence is concentrated in a few two-way
+# players among many pure defenders; the variance-based estimate called it noise (k 16 / 24 games) though it
+# repeats like real skill (split-half points r 0.49, year to year 0.48), so it shrank two-way SSDMs' offence
+# away. Out of sample the swap is neutral (research/par_review/ssdm_targeted.py); it credits two-way play.
+SPLIT_HALF_K = [("SSDM", "c_shoot"), ("SSDM", "c_assist")]
+
+
 def shrinkage(pg: pd.DataFrame) -> pd.DataFrame:
     """k (games for half signal) per position x component, from all seasons."""
-    return pd.DataFrame({c: {p_: _eb_k(pg[pg.position == p_], c) for p_ in pg.position.unique()}
-                         for c in GAME_COMPONENTS})
+    k = pd.DataFrame({c: {p_: _eb_k(pg[pg.position == p_], c) for p_ in pg.position.unique()}
+                      for c in GAME_COMPONENTS})
+    for p_, c in SPLIT_HALF_K:
+        if p_ in k.index:
+            k.at[p_, c] = _k_split_half(pg[pg.position == p_], c)
+    return k
 
 
 def ratings(pg: pd.DataFrame, by: list[str], min_games: int = MIN_GAMES_RANKED,

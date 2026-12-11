@@ -187,9 +187,15 @@ than the old half-possession value, which put four or five faceoff men in every 
 men still rate near the top. This is the least certain number in PAR: values from 0.10 to 0.35 of a possession
 fit the data about equally well.
 
-**What it can't see.** Box scores don't record on-ball defence, slides or off-ball movement, so a cover
-defender or LSM who rarely forces turnovers is likely under-rated. Midfield ratings repeat least from season to
-season, so read them with the most caution.
+**Two-way players.** Every position gets credit for offence and defence. A short-stick defensive midfielder's
+shots and assists count the same as a midfielder's; since December 2026 they are trusted after about 8-15 games
+(they repeat like real skill), not shrunk toward the near-zero SSDM average, so two-way SSDMs rate where their
+play puts them.
+
+**What it can't see.** Box scores don't record on-ball defence, slides or off-ball movement. When a regular
+short-stick defensive midfielder misses a game his team loses about as much as when an attackman does, far more
+than his PAR says, so pure defensive SSDMs and cover defenders are likely under-rated. Midfield ratings repeat
+least from season to season, so read them with the most caution.
 
 **Does it work?** Checked out of sample (`research/ratings_eval.py`):
 - Roster PAR before each game predicts the margin better than points or the old composite (correlation 0.20 vs

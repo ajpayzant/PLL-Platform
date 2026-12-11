@@ -6,6 +6,8 @@ file's mtime so a data refresh shows up without a restart.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pandas as pd
 import streamlit as st
 
@@ -67,9 +69,17 @@ def _ratings(mtime: float):
     return season, career, games, k
 
 
+def _code_version() -> float:
+    """Changes whenever pll/ratings.py changes, so a formula change is never served from a cache built by the
+    old code (st.cache_data outlives a redeploy on Streamlit Cloud)."""
+    import hashlib
+    h = hashlib.md5(Path(R.__file__).read_bytes()).hexdigest()
+    return int(h[:8], 16) / 1e3
+
+
 def ratings():
     """(season ratings at min_games=1, career ratings, per-game components, shrinkage k)."""
-    return _ratings(_mtime("player_game_stats_all"))
+    return _ratings(_mtime("player_game_stats_all") + _code_version())
 
 
 def ranked(season_df: pd.DataFrame, min_games: int) -> pd.DataFrame:
