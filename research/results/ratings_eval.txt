@@ -1,24 +1,24 @@
 == 1. Predicting games from pre-game roster ratings (walk-forward, 2021-26) ==
                        games   corr  winners
-PAR                    248.0  0.176    0.540
+PAR                    248.0  0.204    0.581
 old-style composite    248.0  0.145    0.544
-PAR, actual finishing  248.0  0.131    0.544
+PAR, actual finishing  248.0  0.139    0.577
 points                 248.0  0.113    0.524
 
 == 2. First-half player value vs second-half scoring margin (team-seasons 2019-26) ==
                               team_seasons  corr_with_2nd_half_margin
-PAR (shipped, season-shrunk)          61.0                      0.212
+PAR (shipped, season-shrunk)          61.0                      0.262
 first-half margin                     61.0                      0.181
 points                                61.0                      0.001
 
 == 3. Split-half reliability of season PAR/g (player-seasons with 8+ games) ==
 A       0.40
-D       0.77
-FO      0.51
+D       0.63
+FO      0.53
 G       0.25
-LSM     0.81
+LSM     0.65
 M       0.18
-SSDM    0.53
+SSDM    0.50
 
 == Shrinkage k (games of evidence for half signal), position x component ==
       c_shoot  c_assist   c_gb  c_ct  c_to   c_fo  c_pen  c_goalie

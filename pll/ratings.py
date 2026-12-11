@@ -22,7 +22,7 @@ position from within- vs between-player variance) and shown above the position's
 claim, not a percentile.
 
 Measured, not chosen: V, KEEP_AFTER_MISS, FO_WIN_GB, TRANSITION, the man-up value, FINISH_K.
-Checked out of sample (research/ratings_eval.py): FO_W (0.5 beats 1.0), GB_SHARE and ASSIST_SHARE
+Checked out of sample (research/ratings_eval.py, research/par_review/): FO_W (0.25; 2026-12 review), GB_SHARE and ASSIST_SHARE
 (flat across 0.25-0.75 / 0.3-0.7, defaults kept).
 """
 from __future__ import annotations
@@ -40,7 +40,11 @@ ASSIST_SHARE = 0.5
 TRANSITION = 0.04              # opponent's possession after a turnover is worth ~0.04 more than average
 KEEP_AFTER_MISS = 0.38         # offence keeps the ball after a missed shot (pbp 2021-26: 0.37-0.42)
 FO_WIN_GB = 0.62               # faceoff winner picks up the ground ball himself (pbp 2021-26)
-FO_W = 0.5                     # share of a possession a faceoff win is worth (out of sample: 0.5 > 1.0)
+FO_W = 0.25                    # share of a possession a faceoff win is worth; see research/par_review/README.md
+#   A single win is worth ~0.12 points until the next faceoff, but over a game or a season faceoff net barely
+#   moves the margin (0.015-0.04 per net win): the opponent gets the ball back soon. 0.25 predicts game margins
+#   and second-half results better than 0.5 in 89% of bootstrap resamples; 0.10-0.35 are statistically tied,
+#   and absences of a team's main faceoff man (~1 goal/game) argue against going lower.
 FINISH_K = 380                 # shots before finishing counts as half signal
 POSITIONS = ["A", "M", "FO", "SSDM", "LSM", "D", "G"]
 MIN_GAMES_RANKED = 4           # season boards

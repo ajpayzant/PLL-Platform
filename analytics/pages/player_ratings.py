@@ -169,7 +169,7 @@ if method_tab.open:
 | Assist | {R.ASSIST_SHARE:.0%} of an assisted goal's value above a possession, taken back from the shooters so a goal is never counted twice |
 | Ground ball | {R.GB_SHARE:.0%} of a possession, excluding ground balls off his own faceoff wins |
 | Caused turnover / turnover | ± (a possession + {R.TRANSITION} for the transition chance) |
-| Faceoff | {R.FO_W:.0%} of a possession per win above losses (a 50% specialist adds nothing) |
+| Faceoff | {R.FO_W:.0%} of a possession per win above losses (a 50% specialist adds nothing); see below |
 | Goalie | points saved vs a league-average save rate on the shots on goal he faced |
 | Penalty | minus the league man-up conversion rate |
 
@@ -178,15 +178,25 @@ season to the other. Faceoff rate, assists and shot volume are trusted after a f
 finishing need dozens. That is why a hot goalie or a 60%-shooting month moves the rating less than raw stats.
 
 **Replacement.** PAR is shown above the 20th percentile of regulars at the position, so 0 is a freely
-available player and positions share one scale. Because faceoffs decide possession, elite faceoff men rate
-near the top; that is a real value claim, not a quirk.
+available player and positions share one scale.
+
+**Faceoffs (reviewed December 2026).** A single faceoff win is worth about 0.12 points before the next faceoff,
+but over a whole game or season a faceoff edge barely moves the score, because the other team gets the ball back
+soon. PAR credits a quarter of a possession per net win (about 0.06 points). That predicts game results better
+than the old half-possession value, which put four or five faceoff men in every season's top 25. Elite faceoff
+men still rate near the top. This is the least certain number in PAR: values from 0.10 to 0.35 of a possession
+fit the data about equally well.
+
+**What it can't see.** Box scores don't record on-ball defence, slides or off-ball movement, so a cover
+defender or LSM who rarely forces turnovers is likely under-rated. Midfield ratings repeat least from season to
+season, so read them with the most caution.
 
 **Does it work?** Checked out of sample (`research/ratings_eval.py`):
-- Roster PAR before each game predicts the margin better than points or the old composite (correlation 0.18 vs
-  0.11 and 0.15 across 248 games, 2021-26).
-- A team's first-half PAR predicts its second-half scoring margin (r 0.21) better than its own first-half
+- Roster PAR before each game predicts the margin better than points or the old composite (correlation 0.20 vs
+  0.11 and 0.15 across 248 games, 2021-26), and picks the winner 58% of the time.
+- A team's first-half PAR predicts its second-half scoring margin (r 0.26) better than its own first-half
   margin (0.18); first-half points don't (0.00).
-- Season PAR repeats from one half to the other: D 0.77, LSM 0.81, SSDM 0.53, FO 0.51, A 0.40, G 0.25, M 0.18.
+- Season PAR repeats from one half to the other: LSM 0.65, D 0.63, FO 0.53, SSDM 0.50, A 0.40, G 0.25, M 0.18.
 """)
         st.markdown("##### Shrinkage strength: games of evidence for half trust, position × component")
         st.dataframe(k.rename(columns=R.COMPONENTS).round(1), width="stretch")
