@@ -22,7 +22,7 @@ from analytics import ui
 from analytics.db import schedule_display_table
 
 ctx = P.init_page(
-    "Schedule",
+    "Schedule & results",
     "Full schedule inventory, including completed and future games.",
     # This page covers every segment on its own terms, so the sidebar's
     # regular/playoffs selector would be decorative here.
@@ -134,4 +134,4 @@ with nav[0]:
 with nav[1]:
     P.link_to("league", "League overview →")
 with nav[2]:
-    P.link_to("qa", "Data QA →")
+    P.link_to("qa", "Data checks →")

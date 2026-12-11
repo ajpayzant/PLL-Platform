@@ -33,7 +33,7 @@ from analytics import ui
 from analytics.db import query_df, schedule_display_table, table_exists
 
 ctx = P.init_page(
-    "League Overview",
+    "League overview",
     "Season-level team and player performance, with pace- and opponent-adjusted context.",
 )
 

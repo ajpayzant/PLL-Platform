@@ -27,7 +27,7 @@ from analytics import ui
 from analytics.db import query_df, table_exists
 
 ctx = P.init_page(
-    "Data Guide",
+    "Stat definitions",
     "Definitions, formulas and the data's known limits — read from the same "
     "registry the rest of the app formats with.",
     # This page covers every segment on its own terms, so the sidebar's
@@ -310,7 +310,7 @@ with tab_limits:
     # explained before the older caveats.
     ui.note_box(
         "Regular season, playoffs, or both",
-        "Every page except this one, the Schedule and Data QA carries a **Games "
+        "Every page except this one, the Schedule and Data checks carries a **Games "
         "included** selector in the sidebar, and it decides which games each stat "
         "counts:\n\n"
         "* **Regular season** — the default, and what the league reports its "
@@ -325,7 +325,7 @@ with tab_limits:
         "The three are stored as separate tables, so a page never mixes them. "
         "Where a scope has no table — no playoff games of that kind exist yet — "
         "the page shows no rows rather than regular-season rows under a playoff "
-        "heading. Data QA lists which scoped tables the current build wrote.",
+        "heading. Data checks lists which scoped tables the current build wrote.",
     )
 
     ui.note_box(
@@ -343,7 +343,7 @@ with tab_limits:
         "Every average and total in the app is built from games whose stats have "
         "landed in the warehouse. A game that has been played but not yet scraped "
         "is still flagged `scheduled` and contributes nothing — see the Schedule "
-        "page, which separates the two, and Data QA for coverage by season.",
+        "page, which separates the two, and Data checks for coverage by season.",
     )
 
     if current is not None:
@@ -358,7 +358,7 @@ with tab_limits:
         "Possession data is provider-tracked",
         "Possession time and the offensive-sequence proxy come from the provider "
         "feed and are not consistent across every historical game. Everything "
-        "per-100-possessions depends on them, so check coverage on Data QA before "
+        "per-100-possessions depends on them, so check coverage on Data checks before "
         "leaning on a pace-adjusted figure.",
     )
 
@@ -394,7 +394,7 @@ with tab_limits:
     ui.note_box(
         "Composite scores are opinions",
         "Overall Score, the role scores and the style scores are weighted blends "
-        "chosen by this project, not league-official figures. The Player Rankings "
+        "chosen by this project, not league-official figures. The Role percentiles "
         "tab shows every weight so the opinion is inspectable and arguable.",
     )
 
@@ -424,4 +424,4 @@ with nav[0]:
 with nav[1]:
     P.link_to("styles", "Team styles →")
 with nav[2]:
-    P.link_to("qa", "Data QA →")
+    P.link_to("qa", "Data checks →")

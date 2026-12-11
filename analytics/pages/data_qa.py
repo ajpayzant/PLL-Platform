@@ -26,7 +26,7 @@ from analytics.db import (ARTIFACT_INDEX_PATH, DB_PATH, _pll_get_table_columns,
                        table_exists, table_index)
 
 ctx = P.init_page(
-    "Data QA",
+    "Data checks",
     "Warehouse coverage, validation checks and artifact inventory.",
     # This page covers every segment on its own terms, so the sidebar's
     # regular/playoffs selector would be decorative here.

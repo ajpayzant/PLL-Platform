@@ -27,7 +27,7 @@ from analytics.ui import (
 )
 
 ctx = P.init_page(
-    "Player Rankings",
+    "Role percentiles (old)",
     "A single cross-role score, with the role, peer-pool and component detail "
     "behind it.",
 )
@@ -393,7 +393,7 @@ else:
             selected_ranking_context,
         ))
         st.caption(
-            "The Data Guide re-derives the score from these weights and the mart's "
+            "The Stat definitions re-derives the score from these weights and the mart's "
             "own component columns, so this description is checked rather than "
             "asserted."
         )

@@ -44,6 +44,7 @@ import streamlit as st
 from analytics import analysis
 from analytics import metrics as M
 from analytics import page as P
+from analytics import people
 from analytics import roles
 from analytics import segments
 from analytics import ui
@@ -54,9 +55,8 @@ from analytics.ui import (
 )
 
 ctx = P.init_page(
-    "Player Profiles",
-    "Review one player through career, season, recent-form, game-log, and "
-    "opponent-split lenses.",
+    "Player profiles",
+    "One player's career, seasons, recent form, game log and results by opponent.",
 )
 
 # Whichever segment columns this warehouse build has. They arrive with the
@@ -72,7 +72,9 @@ selected_player = st.selectbox(
     options=player_names,
     # Honours a player picked on another page, so following a name from the
     # Rankings or Leaderboards arrives on the right profile.
-    index=P.default_index(player_names, P.selected_player()),
+    # Honours a player picked on another page; on a cold open, the season's top player by PAR rather
+    # than whoever sorts first alphabetically.
+    index=P.default_index(player_names, P.selected_player() or next(iter(people.featured_players(1)), None)),
     key="player_explorer_select"
 )
 
@@ -92,23 +94,30 @@ if selected_player:
 
     available_contexts = ["Career"] + [str(int(x)) for x in player_seasons["season"].dropna().unique().tolist()]
 
-    selected_context = st.radio(
+    # A selectbox, not a radio: a long career made the radio a full-width row of years.
+    pc = st.columns([1, 3])
+    selected_context = pc[0].selectbox(
         "Summary context",
         options=available_contexts,
-        horizontal=True,
         key=f"player_context_{player_id}"
     )
 
     if selected_context == "Career":
         summary = career.iloc[0] if len(career) else pd.Series(dtype="object")
-        subtitle = f"{summary.get('position_name', player_row.get('position_name', ''))} | Teams: {summary.get('teams', '—')} | Games: {fmt_value(summary.get('games', np.nan), 0)}"
+        subtitle = f"{summary.get('position_name', player_row.get('position_name', ''))} · Career teams: {summary.get('teams', '—')} · {fmt_value(summary.get('games', np.nan), 0)} games"
     else:
         season_int = int(selected_context)
         season_df = player_seasons[player_seasons["season"] == season_int]
         summary = season_df.iloc[0] if len(season_df) else pd.Series(dtype="object")
-        subtitle = f"{selected_context} Season | {summary.get('position_name', player_row.get('position_name', ''))} | Team(s): {summary.get('teams', '—')} | Games: {fmt_value(summary.get('games', np.nan), 0)}"
+        subtitle = f"{selected_context} season · {summary.get('position_name', player_row.get('position_name', ''))} · {summary.get('teams', '—')} · {fmt_value(summary.get('games', np.nan), 0)} games"
 
-    profile_header(selected_player, subtitle)
+    now = people.jersey_team(player_id)
+    people.player_card(player_id, selected_player, (now + " · " if now else "") + subtitle.replace("|", "/"),
+                       people.par_tiles(player_id, None if selected_context == "Career" else int(selected_context)))
+    n_games = pd.to_numeric(summary.get("games", np.nan), errors="coerce")
+    if pd.notna(n_games) and n_games < 5:
+        st.info(f"Only {int(n_games)} game{'s' if n_games != 1 else ''} in this view, so per-game figures and "
+                "ranks below are noisy. Career, or a full season, says more.", icon=":material/info:")
 
     # Role decides which stats are worth showing. Asking roles.py rather than a
     # local position set is what keeps SSDM on the defensive side of the app.

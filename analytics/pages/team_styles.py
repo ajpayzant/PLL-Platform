@@ -29,7 +29,7 @@ from analytics.ui import (
 )
 
 ctx = P.init_page(
-    "Team Styles",
+    "Team styles",
     "Compare team identity using offense, defense, possession, ball movement, "
     "pace, and scoring margin.",
 )
@@ -219,7 +219,7 @@ else:
 
     display_table(filtered_profiles[team_style_display_cols], height=420, hide_cols=[], max_cols=None)
 
-    with st.expander("How to Read Team Styles", expanded=False):
+    with st.expander("How to read team styles", expanded=False):
         # Built from analytics/scoring.py: the weights, the inputs and the definitions
         # are the ones the Data Guide re-derives against the mart, so this can no
         # longer describe a formula the warehouse does not use.

@@ -1,12 +1,4 @@
-"""
-PLL Analytics — home.
-
-This page used to be three lines ending in "Use the sidebar to navigate between
-pages", which put the whole burden of finding anything on a reader who did not yet
-know what the fourteen pages contained. It now answers the two questions a reader
-actually arrives with — what is the state of the season, and where do I go for the
-question I have — and routes by question rather than by filename.
-"""
+"""PLL Analytics home: the state of the latest season (champion, standouts, leaders) and where to go next."""
 
 from __future__ import annotations
 
@@ -17,6 +9,7 @@ import streamlit as st
 from analytics import analysis
 from analytics import metrics as M
 from analytics import page as P
+from analytics import pbp, people
 from analytics import segments
 from analytics import ui
 from analytics.db import query_df, schedule_display_table, startup_counts
@@ -88,7 +81,7 @@ if len(teams):
         ("scores_per_100_poss", "Best offence"),
         ("scores_against_per_100_poss", "Best defence"),
         ("shot_pct_calc", "Best shooting"),
-        ("faceoff_pct_calc", "Best at the faceoff X"),
+        ("faceoff_pct_calc", "Best at the faceoff"),
     ]
     available = [(m, h) for m, h in highlights if m in teams.columns]
     if available:
@@ -103,6 +96,61 @@ if len(teams):
                     sub=(f"{M.label(metric)} "
                          f"{M.format_value(metric, top.get(metric) if top is not None else np.nan)}"),
                 )
+
+# ============================================================
+# CHAMPION, STANDOUT PLAYERS, LEADERS
+# ============================================================
+
+sched = pbp.schedule()
+final_game = sched[(sched.season == season) & sched.final & sched.slug.astype(str).str.contains("championship")]
+if season is not None and len(final_game):
+    g = final_game.iloc[-1]
+    won_home = g.home_score > g.away_score
+    champ, loser = (g.home_team_name, g.away_team_name) if won_home else (g.away_team_name, g.home_team_name)
+    hi, lo = int(max(g.home_score, g.away_score)), int(min(g.home_score, g.away_score))
+    st.markdown(
+        f"<div class='stat-card' style='margin:.4rem 0 1rem 0'><div class='stat-label'>{season} PLL champion</div>"
+        f"<div class='stat-value'>🏆 {champ}</div><div class='stat-sub'>beat {loser} {hi}-{lo} on "
+        f"{g.date:%b %d} at {g.venue}</div></div>", unsafe_allow_html=True)
+
+par_season_df = pbp.ratings()[0]
+if season is not None and len(par_season_df):
+    from pll import ratings as R
+    board = pbp.ranked(par_season_df[par_season_df.season == season], R.MIN_GAMES_RANKED)
+    board = board[board.ranked].sort_values("par_rep", ascending=False)
+    if len(board):
+        ui.section(f"Top players of {season}",
+                   "By PAR: points added per game above a replacement player at the same position.")
+        people._css()
+        cols = st.columns(5)
+        for col, r in zip(cols, board.head(5).itertuples()):
+            with col:
+                st.markdown(
+                    f"<div class='stat-card' style='text-align:center'>"
+                    f"<div style='display:flex;justify-content:center'>{people.photo_html(r.player_id, r.name, True)}"
+                    f"</div><div class='stat-value' style='font-size:1.05rem;margin-top:6px'>{r.name}</div>"
+                    f"<div class='stat-sub'>{r.team} · {people.POS_NAME.get(r.pos, r.pos)}<br>"
+                    f"<b>{r.par_rep:+.2f} PAR/g</b> · #{int(r.pos_rank)} {r.pos}</div></div>",
+                    unsafe_allow_html=True)
+        P.link_to("ratings", "Full player ratings →")
+
+    ps = query_df("SELECT full_name, player_id, teams, points, goals, assists, ground_balls, caused_turnovers, "
+                  "saves, save_pct_calc, faceoff_pct_calc, faceoffs FROM marts.player_season_stats "
+                  "WHERE season = ?", [season])
+    if len(ps):
+        ui.section(f"{season} leaders")
+        leaders = [("Points", "points", None), ("Goals", "goals", None), ("Assists", "assists", None),
+                   ("Ground balls", "ground_balls", None), ("Caused TOs", "caused_turnovers", None),
+                   ("Saves", "saves", None)]
+        cols = st.columns(len(leaders))
+        for col, (lab, key, _) in zip(cols, leaders):
+            top = ps.sort_values(key, ascending=False).head(3)
+            lines = "".join(f"<div class='mini-line'>{i + 1}. {r.full_name} <span class='section-note'>"
+                            f"{r.teams}</span> <b style='float:right'>{int(getattr(r, key))}</b></div>"
+                            for i, r in enumerate(top.itertuples()))
+            col.markdown(f"<div class='mini-card'><div class='mini-title'>{lab}</div>{lines}</div>",
+                         unsafe_allow_html=True)
+        P.link_to("leaderboards", "All leaderboards →")
 
 # ============================================================
 # NEXT GAMES
@@ -124,7 +172,7 @@ if {"status_display", "game_date_guess"}.issubset(season_schedule.columns):
     awaiting = pending[pending["kickoff"] < now]
 
     if len(upcoming):
-        ui.section("Next up", "Open the Matchup Preview for a head-to-head breakdown.")
+        ui.section("Next up", "Open Matchup history for a head-to-head breakdown.")
         for _, row in upcoming.head(3).iterrows():
             slot = st.columns([3, 1])
             kickoff = row.get("kickoff_local")
@@ -149,39 +197,28 @@ if {"status_display", "game_date_guess"}.issubset(season_schedule.columns):
 # WHERE TO GO
 # ============================================================
 
-ui.section(
-    "Start with a question",
-    "Routing by question rather than by page name, because \"Team Styles\" does "
-    "not tell you it is where pace and playing identity live.",
-)
+ui.section("Find what you need")
 
-# (question, page key, link label, what the page actually does)
+# (question, page key, link label, what the page does)
 DESTINATIONS = [
-    ("Who is good this season, and why?", "league", "League Overview",
-     "Standings with pace- and opponent-adjusted efficiency, plus an "
-     "offence-versus-defence quadrant."),
-    ("How good is this player?", "players", "Player Profiles",
-     "Season and career profiles with role-appropriate stats and recent form."),
-    ("How good is this team?", "teams", "Team Profiles",
+    ("How good is this player?", "players", "Player profiles",
+     "Career, season and recent form, ranked against players at the same position."),
+    ("Who are the best players overall?", "ratings", "Player ratings (PAR)",
+     "One value scale for every position: points added per game above replacement."),
+    ("Who is good this season, and why?", "league", "League overview",
+     "Standings with pace- and opponent-adjusted efficiency, offence versus defence."),
+    ("How good is this team?", "teams", "Team profiles",
      "Team production and results on both sides of the ball."),
-    ("Who wins this matchup?", "matchup", "Matchup Preview",
-     "Head-to-head form, history and the stat edges between two teams."),
-    ("Who leads the league in X?", "leaderboards", "Leaderboards",
-     "Every countable and rate stat, filterable by season, position and games."),
-    ("Who are the best players overall?", "rankings", "Player Rankings",
-     "Composite ratings by role, with the inputs shown so you can disagree."),
-    ("How does this team play?", "styles", "Team Styles",
-     "Pace, possession and shot-profile identity rather than raw production."),
-    ("Faceoffs, goaltending, ground balls?", "specialists", "Specialists",
-     "The specialist roles that headline production stats hide."),
-    ("Player A or player B?", "compare_players", "Compare Players",
-     "Side-by-side comparison on a shared metric set."),
-    ("Team A or team B?", "compare_teams", "Compare Teams",
-     "Side-by-side team comparison, offence and defence."),
-    ("What does this stat mean?", "guide", "Data Guide",
-     "Definitions, how each composite is weighted, and the data's known limits."),
-    ("Can I trust these numbers?", "qa", "Data QA",
-     "Warehouse coverage by season and the validation checks."),
+    ("Who wins this matchup?", "matchup", "Matchup history",
+     "Head-to-head results, form and the stat edges between two teams."),
+    ("Who leads the league?", "leaderboards", "Leaderboards",
+     "Every count and rate stat, by season, position and games played."),
+    ("How did a game unfold?", "game", "Game centre",
+     "Scoring flow, runs, box score and shot map for any game."),
+    ("Faceoffs and goaltending?", "specialists", "Goalies & faceoffs",
+     "The specialist roles headline production stats hide."),
+    ("Player A or player B?", "compare_players", "Compare players",
+     "Side by side on the same stats, with PAR."),
 ]
 
 cols = st.columns(3)
@@ -194,5 +231,5 @@ st.divider()
 st.caption(
     f"{counts['player_game_rows']:,} player-game and {counts['team_game_rows']:,} "
     f"team-game rows across {len(ctx.seasons)} seasons. Possession-based rates "
-    "depend on provider tracking — see Data QA for coverage."
+    "depend on provider tracking — see Data checks for coverage."
 )

@@ -12,6 +12,7 @@ import pandas as pd
 import streamlit as st
 
 from analytics import page as P
+from analytics import people
 from analytics import pbp
 from pll import ratings as R
 
@@ -53,10 +54,19 @@ if board_tab.open:
         d = d.sort_values("par_rep" if sort == "PAR/g" else "par_total", ascending=False)
 
         if len(d):
+            # Photo cards rather than st.metric, which truncated names ("Michael S...") at seven columns.
             top = d.groupby("pos").head(1).set_index("pos")
+            people._css()
             cols = st.columns(len(top))
             for col, (p_, r) in zip(cols, top.reindex([p for p in POS_NAME if p in top.index]).iterrows()):
-                col.metric(f"Best {POS_NAME[p_]}", r["name"], f"{r.par_rep:+.2f} PAR/g", delta_color="off")
+                col.markdown(
+                    f"<div class='stat-card' style='text-align:center;padding:10px 6px'>"
+                    f"<div class='stat-label'>Best {POS_NAME[p_]}</div>"
+                    f"<div style='display:flex;justify-content:center;margin:6px 0'>"
+                    f"{people.photo_html(r.player_id, r['name'], True)}</div>"
+                    f"<div style='font-weight:700;font-size:.92rem;line-height:1.2'>{r['name']}</div>"
+                    f"<div class='stat-sub'>{r.team} · {r.par_rep:+.2f} PAR/g</div></div>",
+                    unsafe_allow_html=True)
 
         show = ["overall_rank", "pos_rank", "name", "team", "pos", "games", "par_rep", "par_total"] + list(COMP)
         st.dataframe(_fmt(d[show]), hide_index=True, width="stretch", height=560, column_config=CFG)
@@ -89,6 +99,7 @@ if player_tab.open:
             h = hist[hist.player_id == pid].sort_values("season")
             last = h.iloc[-1]
             cr = career[career.player_id == pid]
+            people.player_card(pid, nm.get(pid, pid), people.jersey_team(pid) or POS_NAME.get(last.pos, last.pos))
             m = st.columns(5)
             m[0].metric("Position", POS_NAME.get(last.pos, last.pos))
             m[1].metric(f"{int(last.season)} PAR/g", f"{last.par_rep:+.2f}")

@@ -73,7 +73,7 @@ from analytics import ui
 from analytics.db import query_df
 
 ctx = P.init_page(
-    "Specialists",
+    "Goalies & faceoffs",
     "Goalies and faceoff men, ranked on the metrics their role is actually "
     "judged on.",
 )
@@ -477,8 +477,7 @@ else:
         key="faceoff_metric",
         default="faceoff_pct_calc",
         container=controls[2],
-        help="Direction comes from the registry: FO Lost sorts low-first, FO "
-             "Win % high-first. The old page asked the reader to set this.",
+        help="Sorted best first: FO Lost low to high, FO Win % high to low.",
     )
 
     # Registry direction, replacing the "Best high / Best low" selectbox that let

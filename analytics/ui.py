@@ -618,7 +618,7 @@ def display_table(df: pd.DataFrame, height: int = 420, hide_cols=None,
                                              ("vertical-align", "middle")]},
             ])
         )
-        if highlight:
+        if highlight and _HAS_MPL:   # background_gradient needs matplotlib (absent on the cloud image)
             label = M.label(highlight)
             if label in out.columns and pd.api.types.is_numeric_dtype(out[label]):
                 styler = styler.background_gradient(
@@ -627,7 +627,24 @@ def display_table(df: pd.DataFrame, height: int = 420, hide_cols=None,
                 )
         st.dataframe(styler, width="stretch", hide_index=True, height=height)
     except Exception:
-        st.dataframe(out, width="stretch", hide_index=True, height=height)
+        st.dataframe(_round_for_display(out, fmt_map), width="stretch", hide_index=True, height=height)
+
+
+try:
+    import matplotlib  # noqa: F401
+    _HAS_MPL = True
+except ImportError:
+    _HAS_MPL = False
+
+
+def _round_for_display(out: pd.DataFrame, fmt_map: dict) -> pd.DataFrame:
+    """Fallback when the Styler fails: keep numbers numeric (so columns still sort) but round
+    floats to 2 places, so a table never shows raw 2.4167-style values."""
+    out = out.copy()
+    for c in out.columns:
+        if pd.api.types.is_float_dtype(out[c]):
+            out[c] = out[c].round(2)
+    return out
 
 
 def comparison_matrix(df: pd.DataFrame, entity_col: str,
@@ -653,9 +670,11 @@ def comparison_matrix(df: pd.DataFrame, entity_col: str,
             row[str(r.get(entity_col, "Unknown"))] = M.format_value(metric, r.get(metric))
 
         if M.direction(metric) is not None:
-            best_idx = values.idxmin() if M.is_lower_better(metric) else values.idxmax()
-            if pd.notna(best_idx):
-                row["Best"] = str(df.at[best_idx, entity_col])
+            best = values.min() if M.is_lower_better(metric) else values.max()
+            leaders = df.loc[values == best, entity_col].astype(str).tolist()
+            # a tie (0 vs 0) has no winner; two-way leads among 3+ players are named together
+            row["Best"] = ("Tied" if len(leaders) == values.notna().sum() or len(leaders) > 2
+                           else " / ".join(leaders))
         else:
             row["Best"] = "—"
         rows.append(row)
@@ -1001,7 +1020,7 @@ def scoreboard(away_name: str, away_score, home_name: str, home_score,
                 <div class="scoreboard-record">{escape(str(away_sub))}</div>
                 <div class="scoreboard-score">{fmt(away_score)}</div>
             </div>
-            <div class="scoreboard-meta">{escape(str(meta))}</div>
+            <div class="scoreboard-meta">{"<br>".join(escape(x) for x in str(meta).splitlines())}</div>
             <div class="scoreboard-team home">
                 <div class="scoreboard-name">{escape(str(home_name))}</div>
                 <div class="scoreboard-record">{escape(str(home_sub))}</div>

@@ -44,7 +44,7 @@ slug = c[2].selectbox("Game", list(labels), format_func=labels.get, key="gc_game
 G = g[g.slug == slug].iloc[0]
 home, away = G.home_team_id, G.away_team_id
 ui.scoreboard(G.away_team_name, G.away_score, G.home_team_name, G.home_score,
-              meta=f"{G.date:%a %b %d, %Y}" + (f"<br>{G.venue}" if isinstance(G.venue, str) else "")
+              meta=f"{G.date:%a %b %d, %Y}" + (f"\n{G.venue}" if isinstance(G.venue, str) else "")
               if pd.notna(G.date) else "")
 
 tg = pbp.read("team_game_stats_all")

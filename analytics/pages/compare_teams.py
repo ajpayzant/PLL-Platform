@@ -24,7 +24,7 @@ from analytics.ui import (
 )
 
 ctx = P.init_page(
-    "Compare Teams",
+    "Compare teams",
     "Compare teams across multi-year profile, current form, season trends, and "
     "head-to-head splits.",
 )

@@ -61,7 +61,7 @@ from analytics import ui
 from analytics.db import query_df, schedule_display_table, table_exists
 
 ctx = P.init_page(
-    "Matchup Preview",
+    "Matchup history",
     "Two teams side by side — efficiency, form, history and personnel.",
 )
 

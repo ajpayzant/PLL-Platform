@@ -156,6 +156,11 @@ def _m(key, label, unit=UNIT_NUM2, direction=None, definition="", family="meta",
 _REGISTRY: list[Metric] = [
     # ---------- identity / context ----------
     _m("full_name", "Player", UNIT_TEXT, family="identity"),
+    # ---------- PAR (pll/ratings.py): points added per game above a replacement player ----------
+    _m("par_rep", "PAR/g", UNIT_NUM2, HI, family="ratings",
+       definition="Points added per game above a replacement player at the same position (shrunk by sample)."),
+    _m("par_total", "PAR total", UNIT_NUM1, HI, family="ratings",
+       definition="PAR/g x games played: total value added over the window."),
     _m("team_name", "Team", UNIT_TEXT, family="identity"),
     _m("teams", "Teams", UNIT_TEXT, family="identity"),
     _m("team_names", "Teams", UNIT_TEXT, family="identity"),

@@ -23,7 +23,10 @@ from __future__ import annotations
 import plotly.express as px
 import streamlit as st
 
+import pandas as pd
+
 from analytics import page as P
+from analytics import people
 from analytics.db import query_df
 from analytics.ui import (
     safe_bar_chart, display_comparison_matrix, pretty_col,
@@ -31,9 +34,8 @@ from analytics.ui import (
 )
 
 ctx = P.init_page(
-    "Compare Players",
-    "Compare players with profile cards, matrix-style summaries, trends, and "
-    "recent-form splits.",
+    "Compare players",
+    "Two to six players side by side: PAR, production, recent form and season trends.",
 )
 
 seasons = ctx.seasons
@@ -42,10 +44,11 @@ player_names = ctx.player_names
 # A player picked elsewhere leads the default pair; otherwise fall back to the
 # first two names so the page has something to show on a cold open.
 incoming = P.selected_player()
+featured = [n for n in people.featured_players(4) if n in player_names]
 if incoming in player_names:
-    default_players = [incoming] + [n for n in player_names if n != incoming][:1]
-else:
-    default_players = player_names[:2]
+    default_players = [incoming] + [n for n in featured if n != incoming][:1]
+else:   # cold open: the season's top two players by PAR, not the first two names alphabetically
+    default_players = featured[:2] or player_names[:2]
 
 selected_compare_players = st.multiselect(
     "Select 2–6 players",
@@ -114,26 +117,42 @@ else:
             ORDER BY points DESC NULLS LAST
         """, player_ids + [selected_compare_season])
 
-    st.markdown("### Selected Player Snapshot")
+    # PAR for each player in the same window as the rest of the page (career, or the chosen season).
+    par_season = (None if compare_context == "Career" else
+                  (form_season if compare_context in ("Last 5", "Last 10") else selected_compare_season))
+    par_rows = {}
+    for pid in compare_df.get("player_id", []):
+        r = people.par_career(pid) if par_season is None else people.par_season(pid, int(par_season))
+        if r is not None:
+            par_rows[pid] = r
+    if len(compare_df):
+        compare_df = compare_df.copy()
+        compare_df["par_rep"] = compare_df["player_id"].map(lambda p: par_rows[p].par_rep if p in par_rows else pd.NA)
+        compare_df["par_total"] = compare_df["player_id"].map(
+            lambda p: par_rows[p].par_total if p in par_rows else pd.NA)
 
-    profile_summary_cards(
-        compare_df,
-        title_col="full_name",
-        specs=[
-            ("Position", "position"),
-            ("Teams", "teams"),
-            ("Games", "games"),
-            ("Points/G", "points_per_game"),
-            ("Goals/G", "goals_per_game"),
-            ("Assists/G", "assists_per_game"),
-        ],
-        columns=3
-    )
+    st.markdown("### Selected Player Snapshot")
+    people._css()
+    snap = st.columns(max(1, min(3, len(compare_df))))
+    for i, (_, r) in enumerate(compare_df.reset_index(drop=True).iterrows()):
+        pid = r.get("player_id")
+        par = par_rows.get(pid)
+        par_txt = (f"{par.par_rep:+.2f} PAR/g" + (f" · #{int(par.overall_rank)} overall" if pd.notna(
+            par.get("overall_rank")) else "")) if par is not None else "PAR n/a"
+        sub = f"{r.get('position', '')} · {r.get('teams', '')} · {int(r.get('games', 0) or 0)} games"
+        with snap[i % len(snap)]:
+            st.markdown(
+                f'<div class="mini-card">{people.mini_card(pid, str(r.get("full_name", "")), sub)}'
+                f'<div class="mini-line" style="margin-top:8px"><b>{par_txt}</b> · '
+                f'{r.get("points_per_game", 0) or 0:.2f} pts/g · {r.get("goals_per_game", 0) or 0:.2f} G/g · '
+                f'{r.get("assists_per_game", 0) or 0:.2f} A/g</div></div>', unsafe_allow_html=True)
+    if compare_context in ("Last 5", "Last 10"):
+        st.caption(f"PAR is each player's full {par_season} season; the other figures are the form window.")
 
     st.markdown("### Comparison Matrix")
 
     player_compare_metrics = [
-        "games", "points", "goals", "assists", "shots", "ground_balls",
+        "par_rep", "par_total", "games", "points", "goals", "assists", "shots", "ground_balls",
         "turnovers", "caused_turnovers", "touches", "total_passes",
         "points_per_game", "goals_per_game", "assists_per_game",
         "shots_per_game", "ground_balls_per_game", "turnovers_per_game",

@@ -52,7 +52,7 @@ from analytics.ui import (
 )
 
 ctx = P.init_page(
-    "Team Profiles",
+    "Team profiles",
     "Team-level career, season, recent-form, game-log and opponent splits.",
 )
 
@@ -102,10 +102,10 @@ if selected_team:
 
     available_contexts = ["Career"] + [str(int(x)) for x in team_seasons["season"].dropna().unique().tolist()]
 
-    selected_context = st.radio(
+    # A selectbox: eight seasons plus Career made the radio a full-width row.
+    selected_context = st.columns([1, 3])[0].selectbox(
         "Summary context",
         options=available_contexts,
-        horizontal=True,
         key=f"team_context_{team_id}"
     )
 
@@ -206,8 +206,7 @@ if selected_team:
                 ui.section(
                     "Four factors",
                     "The four things that decide a lacrosse game, each with this "
-                    "team's league rank. Written for this app and displayed "
-                    "nowhere until now.",
+                    "team's league rank.",
                 )
                 cards = st.columns(len(mine))
                 for col, (_, fr) in zip(cards, mine.iterrows()):

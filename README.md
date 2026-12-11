@@ -104,9 +104,24 @@ Run it by hand from Actions → **Refresh PLL data** → Run workflow.
    from the API, which takes longer; later runs reuse the cache.
 3. **Streamlit Community Cloud**: create two apps from this repo, one with main file
    `projections_app.py`, the other `analytics_app.py`. No secrets are needed to read the data.
-4. **Shared saved lineups (optional)**: on Streamlit Cloud, saved lineups are lost when the app restarts
-   unless they go to a gist. Create a private gist containing a file `pll_lineups.json` with `{}`, then
-   add Streamlit secrets `gist_id` and `github_token` (a token with the gist scope) to the Projections app.
+4. **Saved changes that survive restarts**: on Streamlit Cloud, saved lineups, ratings and season changes
+   are lost when the app restarts unless they go to a gist.
+   - Create a **secret** gist at https://gist.github.com with one file named `pll_lineups.json` containing `{}`.
+     The gist id is the last part of its URL.
+   - Create a token at https://github.com/settings/personal-access-tokens (fine-grained; account permission
+     **Gists: Read and write**, nothing else).
+   - In the Projections app on share.streamlit.io: Settings → Secrets, paste
+     ```toml
+     gist_id = "<gist id>"
+     github_token = "<token>"
+     ```
+   The Lineups page then shows **Saved to: shared gist**.
+
+## Backtest on the History page
+
+Until live pre-game projections have been graded, History shows `research/results/backtest_2026_*.parquet`
+(the 2026 walk-forward from `python research/backtest.py --seasons 2026 --tag app2026`, packed to the History
+format). Re-run and re-pack after a model change.
 
 ## New season
 

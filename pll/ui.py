@@ -61,6 +61,20 @@ h3 {font-size: 1.05rem !important; font-weight: 650 !important;}
 .card table.gl td {white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:3px 0 3px 4px;}
 .card table.gl td:first-child {padding-left:0;}
 .card table.gl tr.h td {font-size:.74rem; overflow:visible; text-overflow:clip; border-bottom:1px solid var(--line2);}
+.phdr {display:flex; align-items:center; gap:18px; border-bottom:1px solid var(--line); padding-bottom:14px; margin-bottom:16px;}
+.phdr .ph {width:96px; height:96px; flex:0 0 96px; border-radius:50%; overflow:hidden; position:relative; background:var(--grey-bg);
+  display:flex; align-items:center; justify-content:center; font-weight:700; font-size:1.7rem; color:var(--ink2);}
+.phdr .ph .pim {position:absolute; inset:0; background-size:cover; background-position:top center; background-repeat:no-repeat;}
+.phdr .who {flex:1; min-width:0;}
+.phdr .kicker {font-size:.72rem; text-transform:uppercase; letter-spacing:.08em; color:var(--acc); font-weight:650;}
+.phdr .ttl {font-size:1.8rem; font-weight:700; color:var(--ink); line-height:1.15;}
+.phdr .sub {font-size:.9rem; color:var(--ink2); margin-top:2px;}
+.phdr .tiles {display:flex; gap:10px; flex-wrap:wrap; justify-content:flex-end;}
+.phdr .tl {border:1px solid var(--line); border-radius:10px; padding:6px 12px; background:var(--card); min-width:96px;}
+.phdr .tl .l {font-size:.68rem; text-transform:uppercase; letter-spacing:.06em; color:var(--ink2);}
+.phdr .tl .v {font-size:1.05rem; font-weight:700; color:var(--ink);}
+.phdr .tl .s {font-size:.72rem; color:var(--ink2);}
+@media (max-width: 900px) {.phdr {flex-wrap:wrap;} .phdr .tiles {justify-content:flex-start;}}
 </style>
 """
 
@@ -68,7 +82,7 @@ h3 {font-size: 1.05rem !important; font-weight: 650 !important;}
 # Light / dark: Streamlit doesn't expose the active theme to CSS, so a tiny script reads the app's
 # background brightness and sets `st-dark` on <html>; the CSS variables above switch on it. It
 # re-checks twice a second, so switching theme in Settings (or the system) updates at once.
-THEME_JS = """<script>
+THEME_JS = r"""<script>
 (function(){
   function upd(){ var a=document.querySelector('.stApp'); if(!a) return;
     var c=(getComputedStyle(a).backgroundColor.match(/\d+/g)||[255,255,255]).map(Number);
@@ -132,3 +146,18 @@ VIEWS = {
     "Shots": ["Shots", "SOG", "o2.5 Shots", "o4.5 Shots", "o6.5 Shots", "o1.5 SOG", "o2.5 SOG", "o3.5 SOG"],
     "Defence & possession": ["GB", "CT", "TO", "o0.5 GB", "o1.5 GB", "o2.5 GB", "o0.5 CT", "o1.5 CT"],
 }
+
+
+def player_header(name: str, sub: str, photo_url: str | None = None, tiles: list[tuple[str, str, str]] | None = None,
+                  kicker: str = "Player"):
+    """Player page header: headshot (loaded by the visitor's browser straight from the PLL image server, which
+    serves browsers but refuses scripts; initials show if it fails), name, sub line, and tiles on the right."""
+    from html import escape as e
+    ini = "".join(w[0] for w in str(name).split()[:2] if w).upper()
+    img = (f'<i class="pim" style="background-image:url(\'{e(photo_url)}\')"></i>'
+           if isinstance(photo_url, str) and photo_url.startswith("https://") else "")
+    tl = "".join(f'<div class="tl"><div class="l">{e(a)}</div><div class="v">{e(b)}</div>'
+                 f'{f"<div class=s>{e(c)}</div>" if c else ""}</div>' for a, b, c in (tiles or []))
+    st.markdown(f'<div class="phdr"><div class="ph">{e(ini)}{img}</div><div class="who"><div class="kicker">'
+                f'{e(kicker)}</div><div class="ttl">{e(name)}</div><div class="sub">{e(sub)}</div></div>'
+                f'<div class="tiles">{tl}</div></div>', unsafe_allow_html=True)

@@ -221,7 +221,7 @@ def odds_toggle():
 POS_HELP = ("A attack · M midfield · FO faceoff · SSDM short-stick defensive midfield · LSM long-stick midfield · "
             "D defence · G goalie")
 LINEUP_SOURCE = {"override": "Your lineup", "gameday roster": "PLL gameday roster",
-                 "last game": "Last game, updated for roster and injuries"}
+                 "last game": "Last game, updated for roster and injuries", "actual": "Players who played"}
 
 
 def day_kicker(day: str) -> str:
@@ -2532,25 +2532,25 @@ def page_player():
     team = tbl.current_team.get(pid, "") or tbl.team_id.get(pid, "")
     row = slate[slate.player_id == pid].iloc[0] if pid in on_slate else None
 
-    # ---- header
-    c1, c2 = st.columns([5, 4])   # (PLL headshot URLs refuse hotlinking, so no image)
+    # ---- header: one card (photo, name, bio line, matchup tiles), not two loose columns
     bits = [f"#{me['Jersey']}" if me is not None and pd.notna(me.get("Jersey")) else None,
             L.team_name(team) if team else "Free agent", LONG_POS.get(pos, pos),
             f"age {int(me['Age'])}" if me is not None and pd.notna(me.get("Age")) else None,
             str(me["College"]) if me is not None and isinstance(me.get("College"), str) else None]
-    c1.markdown(f"<div class='hdr' style='border:none;margin:0;padding:0'><div><div class='kicker'>Player</div>"
-                f"<div class='ttl'>{esc(tbl.name.get(pid, pid))}</div><div class='sub'>"
-                f"{esc(' · '.join(b for b in bits if b))}</div></div></div>", unsafe_allow_html=True)
+    n_season = int((h.season == h.season.max()).sum()) if len(h) else 0
+    tiles = []
     if row is not None:
         opp = row.away if row.Team == row.home else row.home
         where = "vs" if row.Team == row.home else "@"
-        c2.markdown(f"**{pd.Timestamp(day):%a %b %d}** {where} {L.team_name(opp)}  \n"
-                    f"**Career PLL games** {len(h)} · **this season** {int((h.season == h.season.max()).sum()) if len(h) else 0}"
-                    + (f"  \n**Injury** {tbl.injury.get(pid)}" if tbl.injury.get(pid) else ""))
+        tiles.append((f"{pd.Timestamp(day):%a %b %d}", f"{where} {L.team_name(opp)}", ""))
     else:
-        c2.markdown(f"**No game on {pd.Timestamp(day):%b %d}.** Pick a game date in the sidebar for a matchup "
-                    f"projection; his season projection is below.  \n**Career PLL games** {len(h)}")
-    st.divider()
+        tiles.append((f"{pd.Timestamp(day):%a %b %d}", "No game", "season projection below"))
+    tiles.append(("PLL games", str(len(h)), f"{n_season} this season" if len(h) else ""))
+    if tbl.injury.get(pid):
+        tiles.append(("Injury", str(tbl.injury.get(pid)), ""))
+    photo = me.get("Image_URL") if me is not None else None
+    ui.player_header(tbl.name.get(pid, pid), " · ".join(b for b in bits if b), photo, tiles)
+
 
     stats = [s for s in PLAYER_STATS.get(pos, PLAYER_STATS["M"]) if s in P.columns]
     cur_season = int(P.season.max()) if len(P) else 0
@@ -2695,6 +2695,19 @@ def page_player():
 
 # ---------------------------------------------------------------- History
 
+@st.cache_data(show_spinner=False)
+def _backtest_2026(_v: float = 0.0) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """2026 walk-forward backtest (research/backtest.py --seasons 2026, packed into research/results/):
+    the History page's content until live pre-game projections have been graded."""
+    d = ROOT / "research" / "results"
+    try:
+        g = pd.read_parquet(d / "backtest_2026_games.parquet")
+        p = pd.read_parquet(d / "backtest_2026_players.parquet")
+    except Exception:   # noqa: BLE001
+        return pd.DataFrame(), pd.DataFrame()
+    return g, p
+
+
 def page_history():
     ui.header("History", kicker="Research", sub="Pre-game projections saved by the refresh workflow, graded against results",
               meta=fresh())
@@ -2703,13 +2716,23 @@ def page_history():
     except Exception as e:     # noqa: BLE001 - missing/partial history must not break the page
         g, p = pd.DataFrame(), pd.DataFrame()
         st.caption(f"History unavailable: {e}")
-    if g.empty:
+    bt_g, bt_p = _backtest_2026()
+    sources = (["Saved pre-game projections"] if not g.empty else []) + (["2026 backtest"] if not bt_g.empty else [])
+    if not sources:
         st.info("No graded games yet. Projections are saved before each game and graded here once it's final.",
                 icon=":material/hourglass_empty:")
         st.page_link(PAGES["model"], label="See how the model did on past seasons", icon=":material/arrow_forward:")
         return
+    src = (st.segmented_control("Results", sources, default=sources[0], key="h_src") or sources[0]
+           if len(sources) > 1 else sources[0])
+    if src == "2026 backtest":
+        g, p = bt_g, bt_p
+        st.info("**2026 backtest.** Every 2026 game (regular season and playoffs) projected by today's model using "
+                "only the games before it, with the players who actually played. Live pre-game projections start "
+                "being saved and graded here when the 2027 season begins.", icon=":material/science:")
     seasons = sorted(pd.to_datetime(g.date).dt.year.unique(), reverse=True)
-    season = st.segmented_control("Season", seasons, default=seasons[0], key="h_season") or seasons[0]
+    season = (st.segmented_control("Season", seasons, default=seasons[0], key="h_season") or seasons[0]
+              if len(seasons) > 1 else seasons[0])
     g = g[pd.to_datetime(g.date).dt.year == season]
     p = p[p.game_id.isin(g.game_id)]
     a, b, c, d = st.columns(4)
