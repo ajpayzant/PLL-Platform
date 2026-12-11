@@ -1020,7 +1020,7 @@ def scoreboard(away_name: str, away_score, home_name: str, home_score,
                 <div class="scoreboard-record">{escape(str(away_sub))}</div>
                 <div class="scoreboard-score">{fmt(away_score)}</div>
             </div>
-            <div class="scoreboard-meta">{"<br>".join(escape(x) for x in str(meta).splitlines())}</div>
+            <div class="scoreboard-meta">{"".join(f"<div>{escape(x)}</div>" for x in str(meta).splitlines())}</div>
             <div class="scoreboard-team home">
                 <div class="scoreboard-name">{escape(str(home_name))}</div>
                 <div class="scoreboard-record">{escape(str(home_sub))}</div>
