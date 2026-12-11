@@ -59,3 +59,27 @@ What would fix pure defensive SSDMs: on-field / substitution data per possession
   removing them moves the board very little).
 - Box scores can't see on-ball defence; D / LSM are judged on GB, CT and penalties only.
 - Midfield PAR repeats least (year-to-year 0.13, split-half 0.18).
+
+## December 11: PAR split in two (`performance.py`, `midfield_variants.py`)
+
+**Predictive PAR** (Projections app only: `pll/season.player_value` -> roster changes, off-season moves). Final set:
+FO_W 0.25, SSDM split-half offence k, finishing trusted by position (FINISH_K A 126, M 282, others 380), shot
+value by shot type. Out of sample: game corr 0.202 (same), second half 0.264 (was 0.262). Career values move
+by a median of 0.00; proven attack finishers gain (Kirst +0.20, Law +0.18). Note: the 0.329 2-pt figure came from
+play-by-play, which misses ~350 two-point attempts; by the box score 2-pt and 1-pt attempts return about the
+same per shot, so shot-type pricing (computed from the box score) is close to neutral.
+
+**Performance PAR** (Analytics app: `ratings(..., performance=True)`, `game_values`). A record, not a forecast:
+no shrinkage, actual finishing. Counting a goal against both the shooter (finishing) and the goalie (goal
+allowed) booked it twice (team PAR summed to 2x the margin; goalies topped the board). The result of a shot on
+goal is now split 50/50 (shooter keeps all credit for accuracy). Team PAR difference vs game margin 2021-26:
+
+| Shooter share | slope | corr | G slope |
+|---|---|---|---|
+| no split (both full) | 0.50 | 0.92 | 0.28 |
+| 0.50 | 0.90 | 0.93 | 1.03 |
+| 0.25 | 0.88 | 0.92 | 0.97 |
+
+FO_W 0.25 also passes this test (FO slope 0.87; at 0.125 it is 1.24, under-credited). Splitting caused turnovers
+with the player who lost the ball changed nothing. Poles/SSDM show up at 0.66-0.72 per point (box scores record
+their work unevenly).

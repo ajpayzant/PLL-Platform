@@ -2808,7 +2808,7 @@ def page_model():
 - **Override**: a change you save (lineup, a player or team rating, team strength) that every page then uses.
 - **Rating**: a model input: a player's per-game level against an average opponent, or a team's goals
   scored / allowed against an average team. Tonight's projection = ratings + matchup + context.
-- **Value (PAR)**: goals of margin per game a player adds above a replacement-level player.
+- **Value (PAR)**: goals of margin per game a player is expected to add above a replacement-level player: a predictive rating (each part of his game trusted only as far as it repeats), used to move team strength when the roster changes. The Analytics app's PAR is the record of what his games were actually worth.
 - **BOSS file**: a JSON export of one game's prices for the BOSS Tool.
 """)
     with st.expander("Technical detail"):

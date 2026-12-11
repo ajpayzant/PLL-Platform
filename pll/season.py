@@ -138,7 +138,8 @@ _PAR_CACHE: dict = {}
 
 
 def player_value(model: M.PLLModel) -> dict:
-    """player_id -> career PAR per game (points added above replacement, shrunk by games played; pll/ratings).
+    """player_id -> predictive career PAR per game (pll/ratings, default predictive version: shrunk by how much
+    each component repeats; the Analytics app shows the separate performance version).
     Used to move team strength when the roster changes. Cached per model."""
     k = id(model)
     if k not in _PAR_CACHE:

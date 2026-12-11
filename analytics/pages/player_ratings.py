@@ -2,8 +2,9 @@
 
 Replaces the old composite ranking, which averaged within-role percentiles: every position's #1 looked
 equally valuable, a 4-game player could top the board, and the weights were chosen rather than measured.
-PAR values each box-score event in scoreboard points (pll/ratings.py), shrinks each component by how
-much it repeats, and was checked out of sample (research/ratings_eval.py).
+PAR values each box-score event in scoreboard points (pll/ratings.py). This page shows the PERFORMANCE
+version: what a player's games were actually worth, no shrinkage, checked by how well it accounts for real
+game scores (research/par_review/performance.py). The Projections app keeps a separate predictive version.
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from pll import ratings as R
 P.init_page("Player ratings", "Points added per game above a replacement player at the same position: one "
             "scale for attackmen, poles, faceoff men and goalies.", scope=False)
 
-season_df, career, games, k = pbp.ratings()
+season_df, career, games = pbp.ratings()
 COMP = {c: R.COMPONENTS[c] for c in ["c_shoot", "c_finish", "c_assist", "c_gb", "c_ct", "c_to", "c_fo", "c_goalie",
                                      "c_pen"]}
 POS_NAME = {"A": "Attack", "M": "Midfield", "FO": "Faceoff", "SSDM": "SSDM", "LSM": "LSM", "D": "Defense", "G": "Goalie"}
@@ -70,10 +71,10 @@ if board_tab.open:
 
         show = ["overall_rank", "pos_rank", "name", "team", "pos", "games", "par_rep", "par_total"] + list(COMP)
         st.dataframe(_fmt(d[show]), hide_index=True, width="stretch", height=560, column_config=CFG)
-        st.caption(f"{len(d)} players with {min_g}+ games. Each component is points per game, shrunk toward the "
-                   "position average by how much it repeats; PAR/g is their sum minus the position's replacement "
-                   "level (20th percentile of regulars). Finishing is actual minus expected points on shots, "
-                   "heavily shrunk because it barely carries over.")
+        st.caption(f"{len(d)} players with {min_g}+ games. Each component is the points per game his play "
+                   "actually added; PAR/g is their sum minus the position's replacement level (20th percentile "
+                   "of regulars). Finishing is actual minus expected points on his shots (a goalie shares the "
+                   "result of a shot on goal, so no goal counts twice). Small samples swing: check games played.")
 
         st.markdown("##### Where the value comes from")
         mix = d.head(40).melt(id_vars=["name"], value_vars=list(COMP), var_name="c", value_name="v")
@@ -126,10 +127,10 @@ if player_tab.open:
                     color=alt.condition("datum['vs average'] > 0", alt.value("#2e7d32"), alt.value("#c62828")),
                     tooltip=[alt.Tooltip("vs average:Q", format="+.3f")]), width="stretch")
 
-            st.markdown("##### Game log (raw points added, before shrinkage)")
+            st.markdown("##### Game log (points added each game)")
             gl = games[games.player_id == pid].sort_values("game_date_utc", ascending=False)
             gl = gl.assign(date=pd.to_datetime(gl.game_date_utc).dt.date)[["date", "team_id", "opponent_team_id", "par"]
-                                                                            + R.GAME_COMPONENTS]
+                                                                            + list(COMP)]
             gl = gl.rename(columns={"team_id": "Team", "opponent_team_id": "Opp", "par": "Points added", **COMP})
             roll = gl.iloc[::-1].assign(**{"Last 5 avg": lambda x: x["Points added"].rolling(5, min_periods=1).mean()})
             st.altair_chart(alt.Chart(roll.reset_index(drop=True).reset_index()).mark_line(point=True).encode(
@@ -159,50 +160,53 @@ if method_tab.open:
         V = pbp.read("pbp_possessions", ["season", "points"])
         v = (V.groupby("season").points.mean()).round(3) if len(V) else pd.Series(dtype=float)
         st.markdown(f"""
+**What PAR is.** A record of real performance: the goals of margin a player's play actually added per game,
+above what a replacement-level player at his position adds. Nothing is projected or pulled toward an average,
+so a season PAR is exactly that season's games and a career PAR is every game. It is a measure of what
+happened, not a forecast. (The Projections app uses its own predictive version for roster changes.)
+
 **One currency: scoreboard points.** A possession is worth about **{v.mean():.2f} points** (play-by-play,
 {', '.join(f"{int(s)}: {x}" for s, x in v.items())}). Each event is valued by how it changes that:
 
 | Event | Value |
 |---|---|
-| Shot | its *expected* value (league points per shot) minus the possession it uses; after a miss the offence keeps the ball {R.KEEP_AFTER_MISS:.0%} of the time |
-| Finishing | actual minus expected points on his shots, shrunk by shots / (shots + {R.FINISH_K}); finishing barely repeats |
+| Shot | its *expected* value (league points per shot; 2-point attempts at the 2-point rate) minus the possession it uses; after a miss the offence keeps the ball {R.KEEP_AFTER_MISS:.0%} of the time |
+| Finishing | actual minus expected points on his shots: all of the credit for putting shots on goal, and {R.SHOOTER_SHARE:.0%} of the result once the shot is on goal (the goalie owns the other {1 - R.SHOOTER_SHARE:.0%}) |
 | Assist | {R.ASSIST_SHARE:.0%} of an assisted goal's value above a possession, taken back from the shooters so a goal is never counted twice |
 | Ground ball | {R.GB_SHARE:.0%} of a possession, excluding ground balls off his own faceoff wins |
 | Caused turnover / turnover | ± (a possession + {R.TRANSITION} for the transition chance) |
 | Faceoff | {R.FO_W:.0%} of a possession per win above losses (a 50% specialist adds nothing); see below |
-| Goalie | points saved vs a league-average save rate on the shots on goal he faced |
+| Goalie | {1 - R.SHOOTER_SHARE:.0%} of the goals he saved vs a league-average save rate on the shots on goal he faced (2-point goals count 2) |
 | Penalty | minus the league man-up conversion rate |
 
-**Shrinkage.** Each component is pulled toward the position average by how much it repeats from one half of a
-season to the other. Faceoff rate, assists and shot volume are trusted after a few games; save rate and
-finishing need dozens. That is why a hot goalie or a 60%-shooting month moves the rating less than raw stats.
+**Shooter vs goalie.** Every goal is both the shooter beating the goalie and the goalie being beaten. Giving each
+side full credit counted every goal twice and made goalies look like the most valuable players in the league.
+Splitting the result of a shot on goal evenly accounts for real game scores best, and puts goalie PAR at face value.
 
-**Replacement.** PAR is shown above the 20th percentile of regulars at the position, so 0 is a freely
-available player and positions share one scale.
+**Replacement.** PAR is shown above the 20th percentile of regulars at the position (at least
+{R.MIN_GAMES_RANKED} games), so 0 is a freely available player and every position shares one scale.
 
 **Faceoffs (reviewed December 2026).** A single faceoff win is worth about 0.12 points before the next faceoff,
-but over a whole game or season a faceoff edge barely moves the score, because the other team gets the ball back
-soon. PAR credits a quarter of a possession per net win (about 0.06 points). That predicts game results better
-than the old half-possession value, which put four or five faceoff men in every season's top 25. Elite faceoff
-men still rate near the top. This is the least certain number in PAR: values from 0.10 to 0.35 of a possession
-fit the data about equally well.
+but over a whole game a faceoff edge moves the score far less, because the other team gets the ball back soon.
+PAR credits a quarter of a possession per net win (about 0.06 points). At that value, team faceoff PAR shows up
+on the scoreboard at close to face value; the old half-possession value put four or five faceoff men in every
+season's top 25.
 
-**Two-way players.** Every position gets credit for offence and defence. A short-stick defensive midfielder's
-shots and assists count the same as a midfielder's; since December 2026 they are trusted after about 8-15 games
-(they repeat like real skill), not shrunk toward the near-zero SSDM average, so two-way SSDMs rate where their
-play puts them.
+**Two-way players.** Every position gets credit for offence and defence: a short-stick defensive midfielder's
+shots and assists count the same as anyone's.
 
 **What it can't see.** Box scores don't record on-ball defence, slides or off-ball movement. When a regular
 short-stick defensive midfielder misses a game his team loses about as much as when an attackman does, far more
-than his PAR says, so pure defensive SSDMs and cover defenders are likely under-rated. Midfield ratings repeat
-least from season to season, so read them with the most caution.
+than his PAR says, so pure defensive SSDMs and cover defenders are likely under-rated. Small samples swing: a
+goalie's four-game hot streak is real performance, but set the minimum games before comparing.
 
-**Does it work?** Checked out of sample (`research/ratings_eval.py`):
-- Roster PAR before each game predicts the margin better than points or the old composite (correlation 0.20 vs
-  0.11 and 0.15 across 248 games, 2021-26), and picks the winner 58% of the time.
-- A team's first-half PAR predicts its second-half scoring margin (r 0.26) better than its own first-half
-  margin (0.18); first-half points don't (0.00).
-- Season PAR repeats from one half to the other: LSM 0.65, D 0.63, FO 0.53, SSDM 0.50, A 0.40, G 0.25, M 0.18.
+**Does it add up?** Summed over each team's players, PAR tracks real game margins (2021-26, 554 team-games):
 """)
-        st.markdown("##### Shrinkage strength: games of evidence for half trust, position × component")
-        st.dataframe(k.rename(columns=R.COMPONENTS).round(1), width="stretch")
+        st.dataframe(pd.DataFrame({
+            "Check": ["Team PAR difference vs game margin: correlation", "Goals of margin per point of PAR (1.00 = face value)",
+                      "Per position: A / M / FO", "Per position: SSDM / LSM / D / G"],
+            "Result": ["0.93", "0.90", "0.86 / 0.87 / 0.87", "0.66 / 0.72 / 0.66 / 1.03"]}),
+            hide_index=True, width="stretch")
+        st.caption("Poles and SSDMs show up on the scoreboard at less than face value per point: their PAR comes from "
+                   "ground balls, caused turnovers and penalties, which box scores record unevenly. "
+                   "Script: research/par_review/performance.py.")

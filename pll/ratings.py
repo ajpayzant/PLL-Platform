@@ -1,9 +1,19 @@
 """Player ratings in one currency: Points Added per game above replacement (PAR), by position.
 
+Two versions share the event values below:
+  performance  (performance=True; the Analytics app) a record of what happened: every component at its
+               actual per-game value, actual finishing, no shrinkage. The result of a shot on goal is split
+               between shooter and goalie (SHOOTER_SHARE) so each goal counts once. Season = that season's
+               games, career = all games. Team sums account for game margins at corr 0.93.
+  predictive   (default; the Projections app's roster-change and off-season team adjustments, pll/season.py)
+               each component shrunk toward the position mean by how much it repeats, finishing trusted only
+               after enough shots (FINISH_K by position). Built to forecast, checked out of sample.
+
 Everything a player is credited with in the box score is valued in scoreboard points, using the
 season's points per possession V (play-by-play possessions, ~0.25):
 
-    shot volume   each shot at its EXPECTED value (league points per shot that season) minus the
+    shot volume   each shot at its EXPECTED value (league points per shot that season, 2-pt attempts at the
+                  2-pt rate) minus the
                   possession it uses: a goal ends the possession; after a miss the offence keeps the
                   ball KEEP_AFTER_MISS of the time
     finishing     actual minus expected points on his shots, shrunk by shot count (n / (n + FINISH_K)):
@@ -45,7 +55,12 @@ FO_W = 0.25                    # share of a possession a faceoff win is worth; s
 #   moves the margin (0.015-0.04 per net win): the opponent gets the ball back soon. 0.25 predicts game margins
 #   and second-half results better than 0.5 in 89% of bootstrap resamples; 0.10-0.35 are statistically tied,
 #   and absences of a team's main faceoff man (~1 goal/game) argue against going lower.
-FINISH_K = 380                 # shots before finishing counts as half signal
+FINISH_K = 380                 # shots before finishing counts as half signal (predictive version)
+FINISH_K_POS = {"A": 126, "M": 282}   # split-half finishing reliability by position (research/par_review/
+#   midfield_variants.py): attackmen's finishing repeats (r 0.49), midfielders' much less; others keep 380
+SHOOTER_SHARE = 0.5            # performance version: a shot on goal's result is split shooter / goalie, so a
+#   goal is not booked twice (once as the shooter's finishing, again as the goalie's goal allowed). 50/50 accounts
+#   for game margins best and puts goalie PAR at face value (research/par_review/performance.py)
 POSITIONS = ["A", "M", "FO", "SSDM", "LSM", "D", "G"]
 MIN_GAMES_RANKED = 4           # season boards
 MIN_GAMES_CAREER = 10
@@ -116,8 +131,21 @@ def player_games(P: pd.DataFrame | None = None) -> pd.DataFrame:
     lg_pps = np.nan_to_num((pts.groupby(P.season).sum() / sh.groupby(P.season).sum()).reindex(P.season).to_numpy())
     lg_gps = np.nan_to_num((goals.groupby(P.season).sum() / sh.groupby(P.season).sum()).reindex(P.season).to_numpy())
     xg = sh * lg_gps
-    P["c_shoot"] = sh * lg_pps - P.V * (xg + (1 - KEEP_AFTER_MISS) * (sh - xg)) - give_back
-    P["finish"] = pts - sh * lg_pps
+    # shot type: a 2-pt attempt is worth more than a 1-pt attempt (pooled points per shot by type, scaled to the
+    # season's average); without this, outside shooters' expected value was booked as "finishing"
+    sh2 = np.minimum(_num(P.two_point_shots) if "two_point_shots" in P else 0.0 * sh, sh)
+    all_pps = pts.sum() / max(sh.sum(), 1)
+    r2 = (2 * g2.sum() / sh2.sum() / all_pps) if sh2.sum() > 0 else 1.0
+    r1 = (g1.sum() / max((sh - sh2).sum(), 1) / all_pps) if sh2.sum() > 0 else 1.0
+    shot_ev = lg_pps * (r2 * sh2 + r1 * (sh - sh2))
+    P["c_shoot"] = shot_ev - P.V * (xg + (1 - KEEP_AFTER_MISS) * (sh - xg)) - give_back
+    P["finish"] = pts - shot_ev
+    # finishing = accuracy (shots on goal above the expected number, shooter only) + conversion on target
+    # (shared with the goalie in the performance version; see SHOOTER_SHARE)
+    sog = np.minimum(_num(P.shots_on_goal), sh)
+    lg_pp_sog = np.nan_to_num((pts.groupby(P.season).sum() / sog.groupby(P.season).sum()).reindex(P.season).to_numpy())
+    P["finish_conv"] = pts - sog * lg_pp_sog * (shot_ev / (sh * lg_pps).where(sh * lg_pps > 0, 1)).where(sh > 0, 1)
+    P["finish_acc"] = P.finish - P.finish_conv
     P["shots_n"] = sh
 
     # ground balls, minus those off his own faceoff wins
@@ -147,6 +175,16 @@ def player_games(P: pd.DataFrame | None = None) -> pd.DataFrame:
 
 
 GAME_COMPONENTS = ["c_shoot", "c_assist", "c_gb", "c_ct", "c_to", "c_fo", "c_pen", "c_goalie"]
+
+
+def game_values(pg: pd.DataFrame) -> pd.DataFrame:
+    """Performance PAR per player-game (before replacement): the game components plus his finishing, with the
+    shot-on-goal result split shooter / goalie as in ratings(performance=True). Adds c_finish; par = their sum."""
+    d = pg.copy()
+    d["c_finish"] = d.finish_acc + SHOOTER_SHARE * d.finish_conv
+    d["c_goalie"] = d.c_goalie * (1 - SHOOTER_SHARE)
+    d["par"] = d[GAME_COMPONENTS].sum(axis=1) + d.c_finish
+    return d
 
 
 def _eb_k(df: pd.DataFrame, col: str = "par", season_grain: bool = True) -> float:
@@ -195,30 +233,45 @@ def shrinkage(pg: pd.DataFrame) -> pd.DataFrame:
 
 
 def ratings(pg: pd.DataFrame, by: list[str], min_games: int = MIN_GAMES_RANKED,
-            k: pd.DataFrame | None = None) -> pd.DataFrame:
+            k: pd.DataFrame | None = None, performance: bool = False) -> pd.DataFrame:
     """Ratings at the `by` grain: ['season'] for season boards, [] for career.
-    Each component is shrunk toward its position mean by its own reliability (k per position x component),
-    so evidence that repeats (faceoff rate, assists, shot volume) is trusted quickly and evidence that is
-    mostly luck (save rate, finishing) slowly."""
+
+    predictive (default): each component is shrunk toward its position mean by its own reliability (k per
+    position x component), so evidence that repeats (faceoff rate, assists, shot volume) is trusted quickly and
+    evidence that is mostly luck (save rate, finishing) slowly.
+    performance=True: no shrinkage and actual finishing in full, so a player's PAR is what his games were
+    worth. Replacement level comes from regulars only (at least MIN_GAMES_RANKED games), so short stints
+    don't move it."""
     keys = by + ["player_id"]
-    k = shrinkage(pg) if k is None else k
+    if not performance:
+        k = shrinkage(pg) if k is None else k
     pos = pg.groupby(keys).position.agg(lambda x: x.mode().iat[0])
     agg = pg.groupby(keys).agg(games=("game_id", "nunique"), name=("full_name", "last"), team=("team_id", "last"),
                                shots=("shots_n", "sum"), finish_sum=("finish", "sum"),
+                               acc_sum=("finish_acc", "sum"), conv_sum=("finish_conv", "sum"),
                                **{c: (c, "mean") for c in GAME_COMPONENTS})
     agg["pos"] = pos
-    agg["c_finish"] = agg.finish_sum / agg.games.clip(lower=1) * agg.shots / (agg.shots + FINISH_K)
+    fin_g = agg.finish_sum / agg.games.clip(lower=1)
+    if performance:
+        agg["c_finish"] = (agg.acc_sum + SHOOTER_SHARE * agg.conv_sum) / agg.games.clip(lower=1)
+        agg["c_goalie"] = agg.c_goalie * (1 - SHOOTER_SHARE)
+    else:
+        fk = agg.pos.map(FINISH_K_POS).fillna(FINISH_K)
+        agg["c_finish"] = fin_g * agg.shots / (agg.shots + fk)
     agg["raw_par"] = agg[GAME_COMPONENTS].sum(axis=1) + agg.c_finish
     out = []
     for p_, d in agg.groupby("pos"):
         d = d.copy()
-        for c in GAME_COMPONENTS:
-            kc = float(k.at[p_, c]) if p_ in k.index else 50.0
-            prior = np.average(d[c], weights=d.games)
-            d[c] = (d.games * d[c] + kc * prior) / (d.games + kc)
-        d["k"] = float(np.average([k.at[p_, c] for c in GAME_COMPONENTS])) if p_ in k.index else np.nan
+        if performance:
+            d["k"] = 0.0
+        else:
+            for c in GAME_COMPONENTS:
+                kc = float(k.at[p_, c]) if p_ in k.index else 50.0
+                prior = np.average(d[c], weights=d.games)
+                d[c] = (d.games * d[c] + kc * prior) / (d.games + kc)
+            d["k"] = float(np.average([k.at[p_, c] for c in GAME_COMPONENTS])) if p_ in k.index else np.nan
         d["par_g"] = d[GAME_COMPONENTS].sum(axis=1) + d.c_finish
-        regs = d[d.games >= min_games]
+        regs = d[d.games >= (max(min_games, MIN_GAMES_RANKED) if performance else min_games)]
         repl = (regs if len(regs) >= 5 else d).par_g.quantile(REPLACEMENT_PCTL)
         d["replacement"] = repl
         d["par_rep"] = d.par_g - repl

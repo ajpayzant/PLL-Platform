@@ -60,13 +60,14 @@ def schedule() -> pd.DataFrame:
 
 @st.cache_data(show_spinner="Rating players...", max_entries=4)
 def _ratings(mtime: float):
+    # Performance PAR: what each player's games were actually worth (no shrinkage, actual finishing). The
+    # predictive version lives in the Projections app (pll/season.player_value).
     pg = R.player_games()
-    k = R.shrinkage(pg)
-    season = R.ratings(pg, ["season"], min_games=1, k=k)
-    career = R.ratings(pg, [], min_games=R.MIN_GAMES_CAREER, k=k)
-    games = pg[["season", "game_id", "game_date_utc", "player_id", "full_name", "team_id", "opponent_team_id",
-                "position", "par"] + R.GAME_COMPONENTS].copy()
-    return season, career, games, k
+    season = R.ratings(pg, ["season"], min_games=1, performance=True)
+    career = R.ratings(pg, [], min_games=R.MIN_GAMES_CAREER, performance=True)
+    games = R.game_values(pg)[["season", "game_id", "game_date_utc", "player_id", "full_name", "team_id",
+                               "opponent_team_id", "position", "par", "c_finish"] + R.GAME_COMPONENTS].copy()
+    return season, career, games
 
 
 def _code_version() -> float:
@@ -78,7 +79,7 @@ def _code_version() -> float:
 
 
 def ratings():
-    """(season ratings at min_games=1, career ratings, per-game components, shrinkage k)."""
+    """(season performance ratings at min_games=1, career ratings, per-game values with components)."""
     return _ratings(_mtime("player_game_stats_all") + _code_version())
 
 
