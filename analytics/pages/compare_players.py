@@ -30,7 +30,7 @@ from analytics import people
 from analytics.db import query_df
 from analytics.ui import (
     safe_bar_chart, display_comparison_matrix, pretty_col,
-    profile_summary_cards, clean_chart_x, standardize_chart,
+    clean_chart_x, standardize_chart,
 )
 
 ctx = P.init_page(
